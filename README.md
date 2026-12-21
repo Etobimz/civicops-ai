@@ -7,6 +7,10 @@ A fictional Canadian municipality's public-service portal and private website op
 - Password-protected admin console and real API request counts, average response time, server-error counts and database health.
 - Dockerfile, API integration tests, and GitHub Actions workflow for tests on pushes, pull requests and a weekly schedule. No artificial commit generation.
 
+## Unreleased
+
+Activity metrics now store route templates for new API calls and show generic labels for unmatched paths. The dashboard also masks tracking references in older entries. Existing database files may still contain the original historical paths.
+
 ## Start locally
 Requires Python 3.11+.
 ```sh
