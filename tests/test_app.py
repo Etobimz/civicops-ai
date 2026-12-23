@@ -1,4 +1,5 @@
-import os, tempfile, unittest
+import os, tempfile, time, unittest
+from unittest.mock import patch
 from pathlib import Path
 from fastapi.testclient import TestClient
 tmp=tempfile.TemporaryDirectory()
@@ -47,3 +48,47 @@ class CivicTests(unittest.TestCase):
         self.assertFalse(any(rid in row["path"] for row in activity))
     def test_home(self):
         self.assertIn("CivicOps AI",self.client.get("/").text)
+
+    def sign_in(self, client):
+        response = client.post("/api/admin/login", json={"password": "test-password"})
+        self.assertEqual(response.status_code, 200)
+        return client.cookies["civic_session"]
+
+    def assert_session_denied(self, token):
+        client = TestClient(app)
+        client.cookies.set("civic_session", token)
+        for path in ("/api/admin/metrics", "/api/admin/requests"):
+            self.assertEqual(client.get(path).status_code, 401)
+        response = client.patch("/api/admin/requests/example", json={"status": "Resolved"})
+        self.assertEqual(response.status_code, 401)
+
+    def test_logout_revokes_only_the_current_login(self):
+        other = TestClient(app)
+        token = self.sign_in(self.client)
+        self.assertNotEqual(token, self.sign_in(other))
+        self.assertEqual(self.client.post("/api/admin/logout").status_code, 200)
+        self.assert_session_denied(token)
+        metrics = other.get("/api/admin/metrics")
+        self.assertEqual(metrics.status_code, 200)
+        self.assertEqual(metrics.headers["Cache-Control"], "no-store")
+        self.assertGreater(float(metrics.headers["X-Session-Seconds"]), 0)
+
+    def test_relogin_and_expiry(self):
+        old = self.sign_in(self.client)
+        current = self.sign_in(self.client)
+        self.assert_session_denied(old)
+        with patch("app.time.time", return_value=time.time() + 3601):
+            self.assert_session_denied(current)
+            self.assertEqual(self.client.get("/api/services").status_code, 200)
+
+    def test_login_limit_and_recovery(self):
+        start = int(time.time())
+        with patch("app.time.time", return_value=start):
+            for _ in range(5):
+                response = self.client.post("/api/admin/login", json={"password": "wrong-é"})
+                self.assertEqual(response.status_code, 401)
+            blocked = self.client.post("/api/admin/login", json={"password": "test-password"})
+            self.assertEqual(blocked.status_code, 429)
+            self.assertEqual(blocked.headers["Retry-After"], "300")
+        with patch("app.time.time", return_value=start + 300):
+            self.sign_in(self.client)
