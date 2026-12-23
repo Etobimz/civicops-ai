@@ -4,6 +4,7 @@ let adminView = 0;
 let currentBefore = null;
 let pageHistory = [];
 let nextBefore = null;
+let queueSnapshot = null;
 
 function clearAdmin(message = '') {
     adminView++;
@@ -11,7 +12,7 @@ function clearAdmin(message = '') {
     for (const id of ['#stats', '#admin-requests', '#activity', '#login-result', '#account-scope', '#page-status']) {
         $(id).replaceChildren();
     }
-    currentBefore = nextBefore = null;
+    currentBefore = nextBefore = queueSnapshot = null;
     pageHistory = [];
     $('#previous-page').disabled = $('#next-page').disabled = true;
     $('#dashboard').classList.add('hidden');
@@ -49,12 +50,15 @@ $('#request-form').onsubmit=async e=>{e.preventDefault();try{const description=$
 $('#track-form').onsubmit=async e=>{e.preventDefault();try{let a=await api('/requests/'+encodeURIComponent($('#reference').value.trim()));report('#track-result',name(a.category)+' • '+a.status)}catch(err){report('#track-result',err.message)}};
 $('#login-form').onsubmit=async e=>{e.preventDefault();try{await api('/admin/login','POST',{username:$('#username').value.trim(),password:$('#password').value});$('#password').value='';await loadAdmin()}catch(err){report('#login-result',err.message)}};
 function table(headers,rows){let t=node('table'),h=node('tr');headers.forEach(x=>h.append(node('th',x)));let thead=node('thead');thead.append(h);t.append(thead);let body=node('tbody');rows.forEach(row=>{let tr=node('tr');row.forEach(x=>{let td=node('td');td.append(x instanceof Node?x:document.createTextNode(String(x)));tr.append(td)});body.append(tr)});t.append(body);return t}
-async function loadAdmin(before = null, history = []) {
+async function loadAdmin(before = null, history = [], snapshot = null) {
     const view = ++adminView;
     const identity = await api('/admin/session');
     if (view !== adminView) return;
     const isAdmin = identity.role === 'admin';
-    const query = before === null ? '' : '?before=' + encodeURIComponent(before);
+    const params = new URLSearchParams();
+    if (before !== null) params.set('before',before);
+    if (snapshot !== null) params.set('snapshot',snapshot);
+    const query = params.size ? '?' + params.toString() : '';
     const [page, m, h] = await Promise.all([
         api('/admin/requests' + query),
         isAdmin ? api('/admin/metrics') : Promise.resolve(null),
@@ -64,6 +68,7 @@ async function loadAdmin(before = null, history = []) {
     currentBefore = before;
     pageHistory = history;
     nextBefore = page.next_before;
+    queueSnapshot = page.snapshot;
     $('#login-result').replaceChildren();
     $('#login-form').classList.add('hidden');
     $('#dashboard').classList.remove('hidden');
@@ -94,7 +99,7 @@ async function loadAdmin(before = null, history = []) {
             s.disabled = true;
             try {
                 await api('/admin/requests/'+encodeURIComponent(r.id),'PATCH',{status:s.value});
-                if (currentView === adminView) await loadAdmin(currentBefore, pageHistory);
+                if (currentView === adminView) await loadAdmin(currentBefore, pageHistory, queueSnapshot);
             } catch (error) {
                 s.value = r.status;
                 if (currentView === adminView) alert(error.message);
@@ -107,12 +112,13 @@ async function loadAdmin(before = null, history = []) {
     $('#next-page').disabled = nextBefore === null;
 }
 $('#previous-page').onclick = () => {
-    if (pageHistory.length) loadAdmin(pageHistory.at(-1), pageHistory.slice(0,-1)).catch(e=>alert(e.message));
+    if (pageHistory.length) loadAdmin(pageHistory.at(-1), pageHistory.slice(0,-1), queueSnapshot).catch(e=>alert(e.message));
 };
 $('#next-page').onclick = () => {
-    if (nextBefore !== null) loadAdmin(nextBefore, [...pageHistory,currentBefore]).catch(e=>alert(e.message));
+    if (nextBefore !== null) loadAdmin(nextBefore, [...pageHistory,currentBefore], queueSnapshot).catch(e=>alert(e.message));
 };
-$('#refresh').onclick = () => loadAdmin(currentBefore,pageHistory).catch(e => alert(e.message));
+$('#refresh').onclick = () => loadAdmin(currentBefore,pageHistory,queueSnapshot).catch(e => alert(e.message));
+$('#refresh-queue').onclick = () => loadAdmin().catch(e => alert(e.message));
 $('#logout').onclick = async () => {
     try {
         await api('/admin/logout', 'POST');

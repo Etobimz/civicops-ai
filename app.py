@@ -204,28 +204,35 @@ def current_session(request: Request):
     return authorized(request)
 
 @app.get("/api/admin/requests")
-def admin_requests(request: Request, before: int | None = Query(None, ge=1),
-                   limit: int = Query(50, ge=1, le=100)):
+def admin_requests(request: Request, before: int | None = Query(None, ge=1, le=2**63 - 1),
+                   limit: int = Query(50, ge=1, le=100),
+                   snapshot: int | None = Query(None, ge=0, le=2**63 - 1)):
     identity = authorized(request)
     where, params = [], []
     if identity["role"] == "staff":
         where.append("category=?")
         params.append(identity["department"])
-    if before is not None:
-        where.append("rowid<?")
-        params.append(before)
-    query = "SELECT rowid AS sequence, id, category, description, status, created FROM requests"
-    if where:
-        query += " WHERE " + " AND ".join(where)
-    # Keyset pagination: new submissions cannot shift the next page.
-    query += " ORDER BY rowid DESC LIMIT ?"
     with db() as con:
+        # Freeze the newest visible row for this traversal, including Previous.
+        # Scope the initial snapshot to the authenticated account.
+        if snapshot is None:
+            initial = "SELECT COALESCE(MAX(rowid),0) FROM requests"
+            if where:
+                initial += " WHERE " + " AND ".join(where)
+            snapshot = con.execute(initial, params).fetchone()[0]
+        where.append("rowid<=?")
+        params.append(snapshot)
+        if before is not None:
+            where.append("rowid<?")
+            params.append(before)
+        query = "SELECT rowid AS sequence, id, category, description, status, created FROM requests"
+        query += " WHERE " + " AND ".join(where) + " ORDER BY rowid DESC LIMIT ?"
         rows = [dict(r) for r in con.execute(query, (*params, limit + 1))]
     next_before = rows[limit - 1]["sequence"] if len(rows) > limit else None
     items = rows[:limit]
     for item in items:
         del item["sequence"]
-    return {"items": items, "next_before": next_before}
+    return {"items": items, "next_before": next_before, "snapshot": snapshot}
 class StatusUpdate(BaseModel): status:str
 @app.patch("/api/admin/requests/{rid}")
 def update(rid:str,data:StatusUpdate,request:Request):

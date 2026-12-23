@@ -128,22 +128,30 @@ class CivicTests(unittest.TestCase):
         staff = TestClient(app)
         self.assertEqual(staff.post("/api/admin/login",json={"username":"roads-clerk","password":"roads-test"}).status_code, 200)
         page = staff.get("/api/admin/requests?limit=50").json()
-        seen = [r["id"] for r in page["items"]]
+        snapshot = page["snapshot"]
+        first_ids = [r["id"] for r in page["items"]]
+        seen = list(first_ids)
         self.assertEqual(len(seen), 50)
         # A new request must not shift the remaining pages.
         newer = self.client.post("/api/requests",json={"category":"roads","description":"New fictional pothole"}).json()["id"]
         while page["next_before"] is not None:
-            page = staff.get("/api/admin/requests",params={"before":page["next_before"],"limit":50}).json()
+            page = staff.get("/api/admin/requests",params={"before":page["next_before"],"limit":50,"snapshot":snapshot}).json()
             seen.extend(r["id"] for r in page["items"])
         self.assertEqual(len(seen), 125)
         self.assertEqual(len(set(seen)), 125)
         self.assertEqual(seen[-1], "fictional-000")
         self.assertNotIn(newer, seen)
         self.assertNotIn("other-dept", seen)
+        previous = staff.get("/api/admin/requests",params={"snapshot":snapshot,"limit":50}).json()
+        self.assertEqual([r["id"] for r in previous["items"]], first_ids)
+        refreshed = staff.get("/api/admin/requests").json()
+        self.assertEqual(refreshed["items"][0]["id"], newer)
         self.assertEqual(staff.patch("/api/admin/requests/fictional-000",json={"status":"In progress"}).status_code, 200)
         self.assertEqual(self.client.get("/api/requests/fictional-000").json()["status"], "In progress")
         self.assertEqual(staff.get("/api/admin/requests?limit=0").status_code, 422)
         self.assertEqual(staff.get("/api/admin/requests?before=-1").status_code, 422)
+        self.assertEqual(staff.get("/api/admin/requests?before=9223372036854775808").status_code, 422)
+        self.assertEqual(staff.get("/api/admin/requests?snapshot=9223372036854775808").status_code, 422)
 
     def test_request_description_trim_and_validate(self):
         for invalid in ("        ", "  ice  ", "   "):
