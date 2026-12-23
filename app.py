@@ -1,9 +1,9 @@
 """CivicOps AI: fictional municipal services and website operations demo."""
-import os, secrets, sqlite3, time, hmac, hashlib
+import os, secrets, sqlite3, time, hmac, hashlib, json, re
 from contextlib import contextmanager
 from pathlib import Path
 from datetime import datetime, timezone
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException, Request, Response, Query
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
@@ -26,6 +26,26 @@ SERVICES = [
     {"id":"permits","name":"Permits & planning","description":"Ask about construction permits, renovations or zoning.","icon":"permit"},
     {"id":"general","name":"General inquiries","description":"Get help with other municipal services.","icon":"help"},
 ]
+def load_accounts():
+    # Staff credentials are provisioned outside the app, never in the repository.
+    accounts = {}
+    if ADMIN_PASSWORD:
+        accounts["admin"] = {"password": ADMIN_PASSWORD, "role": "admin", "department": None}
+    staff = json.loads(os.getenv("CIVIC_STAFF_ACCOUNTS", "{}"))
+    if not isinstance(staff, dict):
+        raise ValueError("CIVIC_STAFF_ACCOUNTS must be a JSON object")
+    departments = {service["id"] for service in SERVICES}
+    for username, config in staff.items():
+        if (username == "admin" or not re.fullmatch(r"[a-zA-Z0-9._-]{1,64}", username)
+                or not isinstance(config, dict)
+                or not isinstance(config.get("password"), str) or not config["password"]
+                or config.get("department") not in departments):
+            raise ValueError("Invalid staff account configuration")
+        accounts[username] = {"password": config["password"], "role": "staff",
+                              "department": config["department"]}
+    return accounts
+
+ACCOUNTS = load_accounts()
 EXAMPLES = {
     "roads": ["pothole in the road", "broken street light", "sidewalk ice snow", "traffic signal not working", "cracked pavement", "street needs plowing"],
     "waste": ["garbage was not collected", "missed recycling pickup", "broken waste bin", "trash collection schedule", "compost cart missing", "rubbish on curb"],
@@ -46,27 +66,36 @@ def db():
     try:
         con.execute("CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, category TEXT, description TEXT, status TEXT, created TEXT)")
         con.execute("CREATE TABLE IF NOT EXISTS metrics (id INTEGER PRIMARY KEY, path TEXT, status INTEGER, ms REAL, created TEXT)")
-        con.execute("CREATE TABLE IF NOT EXISTS admin_sessions (digest BLOB PRIMARY KEY, expires INTEGER NOT NULL)")
+        con.execute("CREATE TABLE IF NOT EXISTS account_sessions (token_hash BLOB PRIMARY KEY, username TEXT NOT NULL, binding BLOB NOT NULL, expires INTEGER NOT NULL)")
         con.execute("CREATE TABLE IF NOT EXISTS login_limits (client BLOB PRIMARY KEY, failures INTEGER NOT NULL, until INTEGER NOT NULL)")
         yield con
         con.commit()
     finally: con.close()
 
 def now(): return datetime.now(timezone.utc).isoformat()
-def session_digest(token):
-    # Password changes invalidate existing sessions. Only the browser holds the token.
-    return hmac.digest(ADMIN_PASSWORD.encode(), token.encode(), "sha256")
+def token_hash(token):
+    return hashlib.sha256(token.encode()).digest()
 
-def authorized(req):
+def credential_binding(username, account, token):
+    # A credential or scope change invalidates old sessions without storing the raw token.
+    message = json.dumps([username, account["role"], account["department"], token]).encode()
+    return hmac.digest(account["password"].encode(), message, "sha256")
+
+def authorized(req, admin_only=False):
     token = req.cookies.get("civic_session")
-    if ADMIN_PASSWORD and token:
+    if token:
         with db() as con:
-            row = con.execute("SELECT expires FROM admin_sessions WHERE digest=?",
-                              (session_digest(token),)).fetchone()
-            if row and row["expires"] > time.time():
+            row = con.execute("SELECT username, binding, expires FROM account_sessions WHERE token_hash=?",
+                              (token_hash(token),)).fetchone()
+        if row and row["expires"] > time.time():
+            username = row["username"]
+            account = ACCOUNTS.get(username)
+            if account and hmac.compare_digest(row["binding"], credential_binding(username, account, token)):
                 req.state.session_expiry = row["expires"]
-                return
-    raise HTTPException(401, "Administrator sign-in required.")
+                if admin_only and account["role"] != "admin":
+                    raise HTTPException(403, "Administrator permission required.")
+                return {"username": username, "role": account["role"], "department": account["department"]}
+    raise HTTPException(401, "Sign-in required.")
 
 @app.middleware("http")
 async def measure(request:Request, call_next):
@@ -106,12 +135,15 @@ def assistant(data:TextInput):
 
 class NewRequest(BaseModel):
     category:str
-    description:str=Field(min_length=8,max_length=500)
+    description:str=Field(max_length=500)
 @app.post("/api/requests", status_code=201)
 def create(data:NewRequest):
     if data.category not in {s["id"] for s in SERVICES}: raise HTTPException(400,"Unknown category")
+    description = data.description.strip()
+    if len(description) < 8:
+        raise HTTPException(422, "Describe the issue in at least 8 characters, excluding surrounding spaces.")
     rid=secrets.token_urlsafe(14)
-    with db() as con: con.execute("INSERT INTO requests VALUES (?,?,?,?,?)",(rid,data.category,data.description,"Submitted",now()))
+    with db() as con: con.execute("INSERT INTO requests VALUES (?,?,?,?,?)",(rid,data.category,description,"Submitted",now()))
     return {"id":rid,"status":"Submitted"}
 @app.get("/api/requests/{rid}")
 def track(rid:str):
@@ -119,11 +151,13 @@ def track(rid:str):
     if not row: raise HTTPException(404,"Request not found")
     return dict(row)
 
-class Login(BaseModel): password:str
+class Login(BaseModel):
+    password: str
+    username: str = "admin"
 @app.post("/api/admin/login")
 def login(data: Login, request: Request, response: Response):
-    if not ADMIN_PASSWORD:
-        raise HTTPException(503, "Admin access is not configured.")
+    if not ACCOUNTS:
+        raise HTTPException(503, "Staff access is not configured.")
     host = request.client.host if request.client else "unknown"
     client = hashlib.sha256(host.encode()).digest()
     with db() as con:
@@ -131,27 +165,28 @@ def login(data: Login, request: Request, response: Response):
         con.execute("BEGIN IMMEDIATE")
         current = int(time.time())
         con.execute("DELETE FROM login_limits WHERE until<=?", (current,))
-        con.execute("DELETE FROM admin_sessions WHERE expires<=?", (current,))
+        con.execute("DELETE FROM account_sessions WHERE expires<=?", (current,))
         limit = con.execute("SELECT failures, until FROM login_limits WHERE client=?", (client,)).fetchone()
         if limit and limit["failures"] >= MAX_FAILURES:
             raise HTTPException(429, "Too many attempts. Try again in a few minutes.",
                                 headers={"Retry-After": str(limit["until"] - current)})
-        valid = hmac.compare_digest(data.password.encode(), ADMIN_PASSWORD.encode())
+        account = ACCOUNTS.get(data.username)
+        valid = bool(account) and hmac.compare_digest(data.password.encode(), account["password"].encode())
         if valid:
             con.execute("DELETE FROM login_limits WHERE client=?", (client,))
             previous = request.cookies.get("civic_session")
             if previous:
-                con.execute("DELETE FROM admin_sessions WHERE digest=?", (session_digest(previous),))
+                con.execute("DELETE FROM account_sessions WHERE token_hash=?", (token_hash(previous),))
             token = secrets.token_urlsafe(32)
-            con.execute("INSERT INTO admin_sessions VALUES (?,?)",
-                        (session_digest(token), current + SESSION_SECONDS))
+            con.execute("INSERT INTO account_sessions VALUES (?,?,?,?)",
+                        (token_hash(token), data.username, credential_binding(data.username, account, token), current + SESSION_SECONDS))
         else:
             con.execute("""INSERT INTO login_limits VALUES (?, 1, ?)
                            ON CONFLICT(client) DO UPDATE SET failures=failures+1""",
                         (client, current + LOGIN_WINDOW))
     # Commit the failure count before returning the error.
     if not valid:
-        raise HTTPException(401, "Incorrect password")
+        raise HTTPException(401, "Incorrect username or password")
     response.set_cookie("civic_session", token, httponly=True, samesite="strict",
                         secure=os.getenv("CIVIC_SECURE_COOKIE") == "1", max_age=SESSION_SECONDS)
     return {"ok": True}
@@ -161,24 +196,58 @@ def logout(request: Request, response: Response):
     token = request.cookies.get("civic_session")
     if token:
         with db() as con:
-            con.execute("DELETE FROM admin_sessions WHERE digest=?", (session_digest(token),))
+            con.execute("DELETE FROM account_sessions WHERE token_hash=?", (token_hash(token),))
     response.delete_cookie("civic_session")
     return {"ok":True}
+@app.get("/api/admin/session")
+def current_session(request: Request):
+    return authorized(request)
+
 @app.get("/api/admin/requests")
-def admin_requests(request:Request):
-    authorized(request)
-    with db() as con: return [dict(r) for r in con.execute("SELECT * FROM requests ORDER BY created DESC LIMIT 100")]
+def admin_requests(request: Request, before: int | None = Query(None, ge=1, le=2**63 - 1),
+                   limit: int = Query(50, ge=1, le=100),
+                   snapshot: int | None = Query(None, ge=0, le=2**63 - 1)):
+    identity = authorized(request)
+    where, params = [], []
+    if identity["role"] == "staff":
+        where.append("category=?")
+        params.append(identity["department"])
+    with db() as con:
+        # Freeze the newest visible row for this traversal, including Previous.
+        # Scope the initial snapshot to the authenticated account.
+        if snapshot is None:
+            initial = "SELECT COALESCE(MAX(rowid),0) FROM requests"
+            if where:
+                initial += " WHERE " + " AND ".join(where)
+            snapshot = con.execute(initial, params).fetchone()[0]
+        where.append("rowid<=?")
+        params.append(snapshot)
+        if before is not None:
+            where.append("rowid<?")
+            params.append(before)
+        query = "SELECT rowid AS sequence, id, category, description, status, created FROM requests"
+        query += " WHERE " + " AND ".join(where) + " ORDER BY rowid DESC LIMIT ?"
+        rows = [dict(r) for r in con.execute(query, (*params, limit + 1))]
+    next_before = rows[limit - 1]["sequence"] if len(rows) > limit else None
+    items = rows[:limit]
+    for item in items:
+        del item["sequence"]
+    return {"items": items, "next_before": next_before, "snapshot": snapshot}
 class StatusUpdate(BaseModel): status:str
 @app.patch("/api/admin/requests/{rid}")
 def update(rid:str,data:StatusUpdate,request:Request):
-    authorized(request)
+    identity = authorized(request)
     if data.status not in ["Submitted","In progress","Resolved"]: raise HTTPException(400,"Invalid status")
+    query, params = "UPDATE requests SET status=? WHERE id=?", [data.status, rid]
+    if identity["role"] == "staff":
+        query += " AND category=?"
+        params.append(identity["department"])
     with db() as con:
-        if not con.execute("UPDATE requests SET status=? WHERE id=?",(data.status,rid)).rowcount: raise HTTPException(404,"Request not found")
+        if not con.execute(query, params).rowcount: raise HTTPException(404,"Request not found")
     return {"ok":True}
 @app.get("/api/admin/metrics")
 def metrics(request:Request):
-    authorized(request)
+    authorized(request, admin_only=True)
     with db() as con:
         summary=dict(con.execute("SELECT COUNT(*) AS total, COALESCE(ROUND(AVG(ms),1),0) AS avg_ms, COALESCE(SUM(CASE WHEN status>=500 THEN 1 ELSE 0 END),0) AS errors FROM metrics").fetchone())
         recent=[dict(r) for r in con.execute("SELECT path,status,ms,created FROM metrics ORDER BY id DESC LIMIT 15")]
