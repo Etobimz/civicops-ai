@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 tmp=tempfile.TemporaryDirectory()
 os.environ["CIVIC_DB"]=str(Path(tmp.name)/"test.db")
 os.environ["CIVIC_ADMIN_PASSWORD"]="test-password"
+os.environ["CIVIC_STAFF_ACCOUNTS"] = '{"roads-clerk":{"password":"roads-test","department":"roads"},"waste-clerk":{"password":"waste-test","department":"waste"}}'
 from app import app, db
 
 class CivicTests(unittest.TestCase):
@@ -92,3 +93,72 @@ class CivicTests(unittest.TestCase):
             self.assertEqual(blocked.headers["Retry-After"], "300")
         with patch("app.time.time", return_value=start + 300):
             self.sign_in(self.client)
+
+    def test_staff_department_scope_and_resident_update(self):
+        roads = self.client.post("/api/requests", json={"category": "roads", "description": "Fictional cracked pavement"}).json()["id"]
+        waste = self.client.post("/api/requests", json={"category": "waste", "description": "Fictional missed recycling"}).json()["id"]
+        staff = TestClient(app)
+        self.assertEqual(staff.post("/api/admin/login", json={"username":"roads-clerk","password":"roads-test"}).status_code, 200)
+        self.assertEqual(staff.get("/api/admin/session").json(), {"username":"roads-clerk","role":"staff","department":"roads"})
+        page = staff.get("/api/admin/requests").json()
+        self.assertTrue(all(r["category"] == "roads" for r in page["items"]))
+        self.assertIn(roads, [r["id"] for r in page["items"]])
+        self.assertNotIn(waste, [r["id"] for r in page["items"]])
+        self.assertEqual(staff.get("/api/admin/metrics").status_code, 403)
+        self.assertEqual(staff.patch(f"/api/admin/requests/{waste}",json={"status":"Resolved"}).status_code, 404)
+        self.assertEqual(staff.patch(f"/api/admin/requests/{roads}",json={"status":"Resolved"}).status_code, 200)
+        self.assertEqual(self.client.get(f"/api/requests/{roads}").json()["status"], "Resolved")
+        self.assertEqual(self.client.get(f"/api/requests/{waste}").json()["status"], "Submitted")
+        self.sign_in(self.client)
+        ids = [r["id"] for r in self.client.get("/api/admin/requests").json()["items"]]
+        self.assertIn(roads, ids)
+        self.assertIn(waste, ids)
+        self.assertEqual(self.client.get("/api/admin/metrics").status_code, 200)
+        token = staff.cookies["civic_session"]
+        self.assertEqual(staff.post("/api/admin/logout").status_code, 200)
+        self.assert_session_denied(token)
+
+    def test_queue_pagination_keeps_old_reports_reachable(self):
+        # Isolate the bulk records so prior tests cannot affect expected ordering.
+        with db() as con:
+            con.execute("DELETE FROM requests")
+            con.executemany("INSERT INTO requests VALUES (?,?,?,?,?)",
+                [(f"fictional-{i:03}", "roads", "Fictional road defect", "Submitted", "2026-12-23") for i in range(125)])
+            con.execute("INSERT INTO requests VALUES (?,?,?,?,?)", ("other-dept", "waste", "Fictional bin issue", "Submitted", "2026-12-23"))
+        staff = TestClient(app)
+        self.assertEqual(staff.post("/api/admin/login",json={"username":"roads-clerk","password":"roads-test"}).status_code, 200)
+        page = staff.get("/api/admin/requests?limit=50").json()
+        seen = [r["id"] for r in page["items"]]
+        self.assertEqual(len(seen), 50)
+        # A new request must not shift the remaining pages.
+        newer = self.client.post("/api/requests",json={"category":"roads","description":"New fictional pothole"}).json()["id"]
+        while page["next_before"] is not None:
+            page = staff.get("/api/admin/requests",params={"before":page["next_before"],"limit":50}).json()
+            seen.extend(r["id"] for r in page["items"])
+        self.assertEqual(len(seen), 125)
+        self.assertEqual(len(set(seen)), 125)
+        self.assertEqual(seen[-1], "fictional-000")
+        self.assertNotIn(newer, seen)
+        self.assertNotIn("other-dept", seen)
+        self.assertEqual(staff.patch("/api/admin/requests/fictional-000",json={"status":"In progress"}).status_code, 200)
+        self.assertEqual(self.client.get("/api/requests/fictional-000").json()["status"], "In progress")
+        self.assertEqual(staff.get("/api/admin/requests?limit=0").status_code, 422)
+        self.assertEqual(staff.get("/api/admin/requests?before=-1").status_code, 422)
+
+    def test_request_description_trim_and_validate(self):
+        for invalid in ("        ", "  ice  ", "   "):
+            result = self.client.post("/api/requests",json={"category":"roads","description":invalid})
+            self.assertEqual(result.status_code, 422)
+            self.assertIn("8 characters", result.json()["detail"])
+        result = self.client.post("/api/requests",json={"category":"roads","description":"   Fictional icy sidewalk   "})
+        self.assertEqual(result.status_code, 201)
+        with db() as con:
+            row = con.execute("SELECT description FROM requests WHERE id=?", (result.json()["id"],)).fetchone()
+        self.assertEqual(row["description"], "Fictional icy sidewalk")
+
+    def test_changed_staff_scope_revokes_session(self):
+        staff = TestClient(app)
+        self.assertEqual(staff.post("/api/admin/login",json={"username":"roads-clerk","password":"roads-test"}).status_code, 200)
+        from app import ACCOUNTS
+        with patch.dict(ACCOUNTS, {"roads-clerk":{"password":"roads-test","role":"staff","department":"waste"}}):
+            self.assertEqual(staff.get("/api/admin/requests").status_code, 401)

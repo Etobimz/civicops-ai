@@ -30,9 +30,21 @@ Open http://127.0.0.1:8000, then Administration to log in. Use fictional informa
 
 ## Admin sign-in changes
 
-Each login creates a separate one-hour session. SQLite stores a digest of the session token. Signing out revokes that browser's session. The dashboard clears its private data at expiry and prompts for sign-in. The prototype still uses a single administrator password.
+Each login creates a separate one-hour session. SQLite stores a digest of the session token. Signing out revokes that browser's session. The dashboard clears its private data at expiry and prompts for sign-in. The administrator uses the configured administrator password; service staff have separate, department-scoped credentials. Existing pre-account session cookies require sign-in again.
 
 Five failed attempts from the same client address block login until five minutes after the first failure. A successful login clears the counter. Configure trusted proxies carefully during deployment so users behind a proxy do not all share a limit. Set `CIVIC_SECURE_COOKIE=1` when serving over HTTPS.
 
+## Staff accounts and queue (December 23, 2026)
+
+The administrator username is `admin`. For a local fictional demo, provision one or more staff accounts with a JSON environment variable before starting the server:
+
+```sh
+export CIVIC_STAFF_ACCOUNTS='{"roads-clerk":{"password":"choose-a-different-local-password","department":"roads"}}'
+```
+
+Use a separate strong password for each account. Do not commit the environment variable or its credentials. Valid departments are roads, waste, parks, water, permits and general. Staff may read and update only their department's queue; administrators may see all queues and operational metrics. No web-based account editor exists yet; provisioning and revocation are deployment configuration. Restart after changing credentials or department scope; existing affected sessions become invalid.
+
+The request queue now uses 50-record pages ordered by SQLite insertion order, with Previous and Next controls. A newer report cannot push an older case out of subsequent pages. Department is the initial assignment unit; individual case ownership and supervisory reassignment remain future work. The public submission form trims surrounding whitespace and rejects descriptions shorter than eight characters, including a short assistant suggestion until the resident adds detail.
+
 ## Before public deployment
-Add individual accounts, roles, CSRF protection, broader rate limits, HTTPS, retention controls and persistent database storage. Test backup, restore and accessibility. Health metrics cover observed API calls. External uptime checks, a CMS, generative AI and public deployment are planned.
+Add administrator-managed individual accounts, case ownership, CSRF protection, broader rate limits, HTTPS, retention controls and persistent database storage. Fix duplicate submission retries and test the full mobile browser flow. Test backup, restore and accessibility. Health metrics cover observed API calls. External uptime checks, a CMS, generative AI and public deployment are planned.
