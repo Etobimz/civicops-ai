@@ -1,5 +1,5 @@
 """CivicOps AI: fictional municipal services and website operations demo."""
-import os, secrets, sqlite3, time, hmac
+import os, secrets, sqlite3, time, hmac, hashlib
 from contextlib import contextmanager
 from pathlib import Path
 from datetime import datetime, timezone
@@ -14,7 +14,9 @@ from sklearn.pipeline import make_pipeline
 ROOT = Path(__file__).parent
 DB = os.getenv("CIVIC_DB", str(ROOT / "civic.db"))
 ADMIN_PASSWORD = os.getenv("CIVIC_ADMIN_PASSWORD", "")
-SESSION_KEY = secrets.token_urlsafe(32)
+SESSION_SECONDS = 3600
+LOGIN_WINDOW = 300
+MAX_FAILURES = 5
 BOOT_TIME = time.monotonic()
 SERVICES = [
     {"id":"roads","name":"Roads & sidewalks","description":"Report potholes, damaged sidewalks, snow or street lighting.","icon":"road"},
@@ -44,19 +46,36 @@ def db():
     try:
         con.execute("CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, category TEXT, description TEXT, status TEXT, created TEXT)")
         con.execute("CREATE TABLE IF NOT EXISTS metrics (id INTEGER PRIMARY KEY, path TEXT, status INTEGER, ms REAL, created TEXT)")
+        con.execute("CREATE TABLE IF NOT EXISTS admin_sessions (digest BLOB PRIMARY KEY, expires INTEGER NOT NULL)")
+        con.execute("CREATE TABLE IF NOT EXISTS login_limits (client BLOB PRIMARY KEY, failures INTEGER NOT NULL, until INTEGER NOT NULL)")
         yield con
         con.commit()
     finally: con.close()
 
 def now(): return datetime.now(timezone.utc).isoformat()
+def session_digest(token):
+    # Password changes invalidate existing sessions. Only the browser holds the token.
+    return hmac.digest(ADMIN_PASSWORD.encode(), token.encode(), "sha256")
+
 def authorized(req):
-    cookie=req.cookies.get("civic_session", "")
-    if not ADMIN_PASSWORD or not hmac.compare_digest(cookie,SESSION_KEY): raise HTTPException(401,"Administrator sign-in required.")
+    token = req.cookies.get("civic_session")
+    if ADMIN_PASSWORD and token:
+        with db() as con:
+            row = con.execute("SELECT expires FROM admin_sessions WHERE digest=?",
+                              (session_digest(token),)).fetchone()
+            if row and row["expires"] > time.time():
+                req.state.session_expiry = row["expires"]
+                return
+    raise HTTPException(401, "Administrator sign-in required.")
 
 @app.middleware("http")
 async def measure(request:Request, call_next):
     start=time.monotonic()
     response=await call_next(request)
+    if request.url.path.startswith("/api/admin/"):
+        response.headers["Cache-Control"] = "no-store"
+        if hasattr(request.state, "session_expiry"):
+            response.headers["X-Session-Seconds"] = str(max(0, request.state.session_expiry - time.time()))
     if request.url.path.startswith("/api/") and request.url.path not in ("/api/admin/metrics",):
         with db() as con: con.execute("INSERT INTO metrics(path,status,ms,created) VALUES (?,?,?,?)",(request.url.path if not request.url.path.startswith("/api/requests/") else "/api/requests/:id",response.status_code,round((time.monotonic()-start)*1000,2),now()))
     return response
@@ -98,13 +117,47 @@ def track(rid:str):
 
 class Login(BaseModel): password:str
 @app.post("/api/admin/login")
-def login(data:Login,response:Response):
-    if not ADMIN_PASSWORD: raise HTTPException(503,"Admin access is not configured.")
-    if not hmac.compare_digest(data.password,ADMIN_PASSWORD): raise HTTPException(401,"Incorrect password")
-    response.set_cookie("civic_session",SESSION_KEY,httponly=True,samesite="strict",secure=os.getenv("CIVIC_SECURE_COOKIE")=="1",max_age=3600)
-    return {"ok":True}
+def login(data: Login, request: Request, response: Response):
+    if not ADMIN_PASSWORD:
+        raise HTTPException(503, "Admin access is not configured.")
+    host = request.client.host if request.client else "unknown"
+    client = hashlib.sha256(host.encode()).digest()
+    with db() as con:
+        # Serialize the check and increment across simultaneous attempts.
+        con.execute("BEGIN IMMEDIATE")
+        current = int(time.time())
+        con.execute("DELETE FROM login_limits WHERE until<=?", (current,))
+        con.execute("DELETE FROM admin_sessions WHERE expires<=?", (current,))
+        limit = con.execute("SELECT failures, until FROM login_limits WHERE client=?", (client,)).fetchone()
+        if limit and limit["failures"] >= MAX_FAILURES:
+            raise HTTPException(429, "Too many attempts. Try again in a few minutes.",
+                                headers={"Retry-After": str(limit["until"] - current)})
+        valid = hmac.compare_digest(data.password.encode(), ADMIN_PASSWORD.encode())
+        if valid:
+            con.execute("DELETE FROM login_limits WHERE client=?", (client,))
+            previous = request.cookies.get("civic_session")
+            if previous:
+                con.execute("DELETE FROM admin_sessions WHERE digest=?", (session_digest(previous),))
+            token = secrets.token_urlsafe(32)
+            con.execute("INSERT INTO admin_sessions VALUES (?,?)",
+                        (session_digest(token), current + SESSION_SECONDS))
+        else:
+            con.execute("""INSERT INTO login_limits VALUES (?, 1, ?)
+                           ON CONFLICT(client) DO UPDATE SET failures=failures+1""",
+                        (client, current + LOGIN_WINDOW))
+    # Commit the failure count before returning the error.
+    if not valid:
+        raise HTTPException(401, "Incorrect password")
+    response.set_cookie("civic_session", token, httponly=True, samesite="strict",
+                        secure=os.getenv("CIVIC_SECURE_COOKIE") == "1", max_age=SESSION_SECONDS)
+    return {"ok": True}
+
 @app.post("/api/admin/logout")
-def logout(response:Response):
+def logout(request: Request, response: Response):
+    token = request.cookies.get("civic_session")
+    if token:
+        with db() as con:
+            con.execute("DELETE FROM admin_sessions WHERE digest=?", (session_digest(token),))
     response.delete_cookie("civic_session")
     return {"ok":True}
 @app.get("/api/admin/requests")

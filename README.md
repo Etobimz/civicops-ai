@@ -24,5 +24,11 @@ Open http://127.0.0.1:8000, then Administration to log in. Use fictional informa
 3. Week 3: accessibility checks, external uptime probes, broken-link checks, operational logs and hardened authentication. Deploy validated candidate.
 4. Week 4: final smoke testing, responsive and accessibility review, demo video, documentation and truthful résumé bullets.
 
+## Admin sign-in changes
+
+Each login creates a separate one-hour session. SQLite stores a digest of the session token. Signing out revokes that browser's session. The dashboard clears its private data at expiry and prompts for sign-in. The prototype still uses a single administrator password.
+
+Five failed attempts from the same client address block login until five minutes after the first failure. A successful login clears the counter. Configure trusted proxies carefully during deployment so users behind a proxy do not all share a limit. Set `CIVIC_SECURE_COOKIE=1` when serving over HTTPS.
+
 ## Before public deployment
-The current app is a local prototype. Replace the shared process-wide admin token with per-user expiring sessions and durable authentication, add rate limiting and CSRF protection, configure HTTPS (including secure cookies), retention/privacy controls and persistent database storage, and test backup/restore and accessibility. Health metrics are observed API calls, not externally measured uptime. No government branding/assets or real personal data are intended. External uptime checks, a CMS, generative AI and the planned public deployment are not yet implemented.
+Add individual accounts, roles, CSRF protection, broader rate limits, HTTPS, retention controls and persistent database storage. Test backup, restore and accessibility. Health metrics cover observed API calls. External uptime checks, a CMS, generative AI and public deployment are planned.
