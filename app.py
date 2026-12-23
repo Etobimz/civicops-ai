@@ -58,7 +58,11 @@ async def measure(request:Request, call_next):
     start=time.monotonic()
     response=await call_next(request)
     if request.url.path.startswith("/api/") and request.url.path not in ("/api/admin/metrics",):
-        with db() as con: con.execute("INSERT INTO metrics(path,status,ms,created) VALUES (?,?,?,?)",(request.url.path if not request.url.path.startswith("/api/requests/") else "/api/requests/:id",response.status_code,round((time.monotonic()-start)*1000,2),now()))
+        route = request.scope.get("route")
+        path = getattr(route, "path", None) or "/api/(unmatched)"
+        with db() as con:
+            con.execute("INSERT INTO metrics(path,status,ms,created) VALUES (?,?,?,?)",
+                        (path,response.status_code,round((time.monotonic()-start)*1000,2),now()))
     return response
 
 @app.get("/")
@@ -125,5 +129,14 @@ def metrics(request:Request):
     with db() as con:
         summary=dict(con.execute("SELECT COUNT(*) AS total, COALESCE(ROUND(AVG(ms),1),0) AS avg_ms, COALESCE(SUM(CASE WHEN status>=500 THEN 1 ELSE 0 END),0) AS errors FROM metrics").fetchone())
         recent=[dict(r) for r in con.execute("SELECT path,status,ms,created FROM metrics ORDER BY id DESC LIMIT 15")]
+        # Older databases contain literal paths. Never return those to the dashboard.
+        known_paths = {route.path for route in app.routes}
+        for row in recent:
+            if row["path"].startswith("/api/admin/requests/"):
+                row["path"] = "/api/admin/requests/{rid}"
+            elif row["path"].startswith("/api/requests/"):
+                row["path"] = "/api/requests/{rid}"
+            elif row["path"] not in known_paths:
+                row["path"] = "/api/(unmatched)"
         counts=[dict(r) for r in con.execute("SELECT status, COUNT(*) AS count FROM requests GROUP BY status")]
     return {**summary,"recent":recent,"request_counts":counts,"uptime_seconds":int(time.monotonic()-BOOT_TIME)}
