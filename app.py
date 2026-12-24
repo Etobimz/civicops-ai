@@ -65,6 +65,7 @@ def db():
     con.row_factory=sqlite3.Row
     try:
         con.execute("CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, category TEXT, description TEXT, status TEXT, created TEXT)")
+        con.execute("CREATE TABLE IF NOT EXISTS submission_keys (key_hash BLOB PRIMARY KEY, payload_hash BLOB NOT NULL, request_id TEXT NOT NULL)")
         con.execute("CREATE TABLE IF NOT EXISTS metrics (id INTEGER PRIMARY KEY, path TEXT, status INTEGER, ms REAL, created TEXT)")
         con.execute("CREATE TABLE IF NOT EXISTS account_sessions (token_hash BLOB PRIMARY KEY, username TEXT NOT NULL, binding BLOB NOT NULL, expires INTEGER NOT NULL)")
         con.execute("CREATE TABLE IF NOT EXISTS login_limits (client BLOB PRIMARY KEY, failures INTEGER NOT NULL, until INTEGER NOT NULL)")
@@ -105,6 +106,8 @@ async def measure(request:Request, call_next):
         response.headers["Cache-Control"] = "no-store"
         if hasattr(request.state, "session_expiry"):
             response.headers["X-Session-Seconds"] = str(max(0, request.state.session_expiry - time.time()))
+    if request.url.path == "/api/requests" or request.url.path.startswith("/api/requests/"):
+        response.headers["Cache-Control"] = "no-store"
     if request.url.path.startswith("/api/") and request.url.path not in ("/api/admin/metrics",):
         route = request.scope.get("route")
         path = getattr(route, "path", None) or "/api/(unmatched)"
@@ -137,13 +140,35 @@ class NewRequest(BaseModel):
     category:str
     description:str=Field(max_length=500)
 @app.post("/api/requests", status_code=201)
-def create(data:NewRequest):
+def create(data:NewRequest, request: Request):
     if data.category not in {s["id"] for s in SERVICES}: raise HTTPException(400,"Unknown category")
     description = data.description.strip()
     if len(description) < 8:
         raise HTTPException(422, "Describe the issue in at least 8 characters, excluding surrounding spaces.")
-    rid=secrets.token_urlsafe(14)
-    with db() as con: con.execute("INSERT INTO requests VALUES (?,?,?,?,?)",(rid,data.category,description,"Submitted",now()))
+    # A random key identifies one submission attempt, not one description.
+    # The key is optional for compatibility with existing API clients.
+    key = request.headers.get("Idempotency-Key")
+    if key is not None and not re.fullmatch(r"[A-Za-z0-9_-]{22,128}", key):
+        raise HTTPException(400, "Invalid submission key.")
+    key_hash = token_hash(key) if key is not None else None
+    payload_hash = token_hash(json.dumps([data.category, description], ensure_ascii=False))
+    with db() as con:
+        # Serialize the check and insert, even for concurrent requests/workers.
+        con.execute("BEGIN IMMEDIATE")
+        if key_hash is not None:
+            previous = con.execute("SELECT payload_hash, request_id FROM submission_keys WHERE key_hash=?",
+                                   (key_hash,)).fetchone()
+            if previous:
+                if not hmac.compare_digest(previous["payload_hash"], payload_hash):
+                    raise HTTPException(409, "This submission key belongs to a different report. Start a new submission.")
+                if not con.execute("SELECT 1 FROM requests WHERE id=?", (previous["request_id"],)).fetchone():
+                    raise HTTPException(409, "This report is no longer available. Start a new submission.")
+                return {"id": previous["request_id"], "status": "Submitted"}
+        rid = secrets.token_urlsafe(14)
+        con.execute("INSERT INTO requests VALUES (?,?,?,?,?)",
+                    (rid, data.category, description, "Submitted", now()))
+        if key_hash is not None:
+            con.execute("INSERT INTO submission_keys VALUES (?,?,?)", (key_hash, payload_hash, rid))
     return {"id":rid,"status":"Submitted"}
 @app.get("/api/requests/{rid}")
 def track(rid:str):
