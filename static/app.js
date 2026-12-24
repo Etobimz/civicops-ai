@@ -21,10 +21,10 @@ function clearAdmin(message = '') {
     if (message) report('#login-result', message);
 }
 
-async function api(path, method = 'GET', data) {
+async function api(path, method = 'GET', data, headers = {}) {
     const view = adminView;
     const res = await fetch('/api' + path, {
-        method, headers: {'Content-Type': 'application/json'},
+        method, headers: {'Content-Type': 'application/json', ...headers},
         body: data ? JSON.stringify(data) : undefined
     });
     const result = await res.json();
@@ -46,8 +46,71 @@ document.querySelectorAll('[data-view]').forEach(b=>b.addEventListener('click',e
 let services=[];const icons={roads:'↗',waste:'♻',parks:'♧',water:'≈',permits:'▤',general:'?'};const name=id=>services.find(s=>s.id===id)?.name||id;
 async function init(){services=await api('/services');services.forEach(s=>{let b=node('button',undefined,'service');b.append(node('span',icons[s.id]),node('strong',s.name),node('small',s.description),node('b','Request service →'));b.addEventListener('click',()=>{$('#category').value=s.id;show('submit')});$('#services').append(b);let o=node('option',s.name);o.value=s.id;$('#category').append(o)})}
 $('#assistant-form').onsubmit=async e=>{e.preventDefault();try{let a=await api('/assistant','POST',{text:$('#ask').value});report('#assistant-result',a.message);let b=node('button','Use this service','secondary');b.onclick=()=>{$('#category').value=a.category;$('#description').value=$('#ask').value.trim();show('submit');if($('#description').value.length<8){report('#request-result','Add more detail before submitting (at least 8 characters).');$('#description').focus()}};$('#assistant-result').append(b)}catch(err){report('#assistant-result',err.message)}};
-$('#request-form').onsubmit=async e=>{e.preventDefault();try{const description=$('#description').value.trim();if(description.length<8){report('#request-result','Describe the issue in at least 8 characters, excluding surrounding spaces.');$('#description').focus();return}let a=await api('/requests','POST',{category:$('#category').value,description});report('#request-result','Submitted. Keep your tracking reference private: '+a.id);$('#reference').value=a.id;$('#description').value=''}catch(err){report('#request-result',err.message)}};
-$('#track-form').onsubmit=async e=>{e.preventDefault();try{let a=await api('/requests/'+encodeURIComponent($('#reference').value.trim()));report('#track-result',name(a.category)+' • '+a.status)}catch(err){report('#track-result',err.message)}};
+// Keep the same random key when a submission response is lost. An edited
+// report or a successful submission starts a different attempt.
+let pendingSubmission = null;
+let submitting = false;
+function submissionKey() {
+    return Array.from(crypto.getRandomValues(new Uint8Array(24)), b => b.toString(16).padStart(2, '0')).join('');
+}
+$('#request-form').onsubmit = async e => {
+    e.preventDefault();
+    if (submitting) return;
+    const category = $('#category').value;
+    const description = $('#description').value.trim();
+    if (description.length < 8) {
+        report('#request-result', 'Describe the issue in at least 8 characters, excluding surrounding spaces.');
+        $('#description').focus();
+        return;
+    }
+    const payload = JSON.stringify([category, description]);
+    const submit = $('#submit-request');
+    try {
+        if (!pendingSubmission || pendingSubmission.payload !== payload) {
+            pendingSubmission = {payload, key: submissionKey()};
+        }
+        submitting = true;
+        submit.disabled = $('#category').disabled = $('#description').disabled = true;
+        report('#request-result', 'Submitting your report…');
+        const result = await api('/requests', 'POST', {category, description},
+                                 {'Idempotency-Key': pendingSubmission.key});
+        pendingSubmission = null;
+        report('#request-result', 'Submitted. Keep your tracking reference private: ' + result.id);
+        const track = node('button', 'Track this request', 'secondary');
+        track.type = 'button';
+        track.onclick = () => { $('#reference').value = result.id; show('track'); $('#reference').focus(); };
+        $('#request-result').append(track);
+        if ($('#description').value.trim() === description && $('#category').value === category) {
+            $('#description').value = '';
+        }
+        $('#reference').value = result.id;
+    } catch (error) {
+        report('#request-result', error.message + ' Your details are still here. Retry without editing if the response was lost.');
+    } finally {
+        submitting = false;
+        submit.disabled = $('#category').disabled = $('#description').disabled = false;
+    }
+};
+let trackingView = 0;
+$('#track-form').onsubmit = async e => {
+    e.preventDefault();
+    const view = ++trackingView;
+    const reference = $('#reference').value.trim();
+    try {
+        const result = await api('/requests/' + encodeURIComponent(reference));
+        if (view === trackingView) report('#track-result', name(result.category) + ' • ' + result.status);
+    } catch (error) {
+        if (view === trackingView) report('#track-result', error.message);
+    }
+};
+$('#clear-reference').onclick = () => {
+    trackingView++;
+    $('#reference').value = '';
+    $('#track-result').replaceChildren();
+    // Remove the reference and the tracking shortcut from the earlier receipt.
+    if (!submitting) $('#request-result').replaceChildren();
+    $('#reference').focus();
+};
 $('#login-form').onsubmit=async e=>{e.preventDefault();try{await api('/admin/login','POST',{username:$('#username').value.trim(),password:$('#password').value});$('#password').value='';await loadAdmin()}catch(err){report('#login-result',err.message)}};
 function table(headers,rows){let t=node('table'),h=node('tr');headers.forEach(x=>h.append(node('th',x)));let thead=node('thead');thead.append(h);t.append(thead);let body=node('tbody');rows.forEach(row=>{let tr=node('tr');row.forEach(x=>{let td=node('td');td.append(x instanceof Node?x:document.createTextNode(String(x)));tr.append(td)});body.append(tr)});t.append(body);return t}
 async function loadAdmin(before = null, history = [], snapshot = null) {

@@ -1,4 +1,5 @@
-import os, tempfile, time, unittest
+import os, tempfile, time, unittest, secrets
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 from pathlib import Path
 from fastapi.testclient import TestClient
@@ -170,3 +171,58 @@ class CivicTests(unittest.TestCase):
         from app import ACCOUNTS
         with patch.dict(ACCOUNTS, {"roads-clerk":{"password":"roads-test","role":"staff","department":"waste"}}):
             self.assertEqual(staff.get("/api/admin/requests").status_code, 401)
+
+    def test_safe_submission_retry_after_lost_response(self):
+        payload = {"category":"roads","description":"Fictional sidewalk needs repair"}
+        headers = {"Idempotency-Key": secrets.token_urlsafe(24)}
+        # Simulate a lost first response: a second client retries the same key.
+        first = self.client.post("/api/requests", json=payload, headers=headers)
+        retry = TestClient(app).post("/api/requests", json=payload, headers=headers)
+        self.assertEqual(first.status_code, 201)
+        self.assertEqual(retry.status_code, 201)
+        self.assertEqual(first.json(), retry.json())
+        rid = retry.json()["id"]
+        with db() as con:
+            rows = con.execute("SELECT COUNT(*) FROM requests WHERE id=?", (rid,)).fetchone()[0]
+            self.assertEqual(rows, 1)
+        # A retry returns the original receipt even after staff changed the status.
+        self.sign_in(self.client)
+        self.assertEqual(self.client.patch(f"/api/admin/requests/{rid}", json={"status":"Resolved"}).status_code, 200)
+        self.assertEqual(self.client.post("/api/requests", json=payload, headers=headers).json(), first.json())
+        self.assertEqual(self.client.get(f"/api/requests/{rid}").json()["status"], "Resolved")
+        distinct = self.client.post("/api/requests", json=payload,
+                                    headers={"Idempotency-Key": secrets.token_urlsafe(24)})
+        self.assertEqual(distinct.status_code, 201)
+        self.assertNotEqual(distinct.json()["id"], rid)
+
+    def test_concurrent_submission_retries_and_key_conflicts(self):
+        payload = {"category":"waste","description":"Fictional missed bin collection"}
+        key = secrets.token_urlsafe(24)
+        headers = {"Idempotency-Key":key}
+        def send(_):
+            with TestClient(app) as client:
+                return client.post("/api/requests",json=payload,headers=headers)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            responses = list(pool.map(send,range(4)))
+        self.assertTrue(all(r.status_code == 201 for r in responses))
+        self.assertEqual(len({r.json()["id"] for r in responses}), 1)
+        self.assertEqual(self.client.post("/api/requests",json={**payload,"description":"Different fictional report"},
+                                          headers=headers).status_code, 409)
+        self.assertEqual(self.client.post("/api/requests",json=payload,
+                                          headers={"Idempotency-Key":"bad"}).status_code, 400)
+        # Surrounding spaces are normalized before checking payload equality.
+        padded = self.client.post("/api/requests",json={**payload,"description":"  "+payload["description"]+"  "},headers=headers)
+        self.assertEqual(padded.json(), responses[0].json())
+        with db() as con:
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM submission_keys WHERE request_id=?",
+                                         (padded.json()["id"],)).fetchone()[0],1)
+
+    def test_private_resident_responses_not_cached(self):
+        created = self.client.post("/api/requests",json={"category":"parks","description":"Fictional broken park bench"})
+        self.assertEqual(created.headers["Cache-Control"],"no-store")
+        tracked = self.client.get("/api/requests/"+created.json()["id"])
+        self.assertEqual(tracked.headers["Cache-Control"],"no-store")
+        self.assertNotIn("description", tracked.json())
+        missing = self.client.get("/api/requests/not-a-real-reference")
+        self.assertEqual(missing.status_code,404)
+        self.assertEqual(missing.headers["Cache-Control"],"no-store")
