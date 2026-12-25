@@ -9,7 +9,7 @@ let queueSnapshot = null;
 function clearAdmin(message = '') {
     adminView++;
     clearTimeout(expiryTimer);
-    for (const id of ['#stats', '#admin-requests', '#activity', '#login-result', '#account-scope', '#page-status']) {
+    for (const id of ['#stats', '#admin-requests', '#activity', '#login-result', '#account-scope', '#page-status', '#queue-result']) {
         $(id).replaceChildren();
     }
     currentBefore = nextBefore = queueSnapshot = null;
@@ -148,7 +148,62 @@ async function loadAdmin(before = null, history = [], snapshot = null) {
         }
         $('#activity').replaceChildren(table(['Endpoint','Status','Latency'],m.recent.map(r=>[r.path,r.status,r.ms+' ms'])));
     }
-    $('#admin-requests').replaceChildren(table(['Department','Description','Status'],page.items.map(r=>{
+    $('#admin-requests').replaceChildren(table(['Department','Description','Assigned to','Status'],page.items.map(r=>{
+        const owner = node('div');
+        const canUpdate = isAdmin || r.assignee === identity.username;
+        const controls = [];
+        async function mutate(suffix, data) {
+            const currentView = adminView;
+            controls.forEach(control => control.disabled = true);
+            let message = 'Request updated.';
+            try {
+                await api('/admin/requests/'+encodeURIComponent(r.id)+suffix,'PATCH',
+                          {...data, expected_revision:r.revision});
+            } catch (error) {
+                message = error.message;
+            }
+            if (currentView !== adminView) return;
+            try {
+                const refreshView = adminView + 1;
+                await loadAdmin(currentBefore, pageHistory, queueSnapshot);
+                if (refreshView === adminView) report('#queue-result',message);
+            } catch (error) {
+                report('#queue-result',message + ' Refresh the queue to continue.');
+            }
+        }
+        if (isAdmin) {
+            const select = node('select');
+            select.setAttribute('aria-label','Assign request: '+r.description);
+            const unassigned = node('option','Unassigned');
+            unassigned.value = '';
+            select.append(unassigned);
+            const eligible = page.assignees.filter(a => a.department === r.category);
+            for (const a of eligible) {
+                const option = node('option',a.username);
+                option.value = a.username;
+                select.append(option);
+            }
+            if (r.assignee && !eligible.some(a=>a.username===r.assignee)) {
+                const unavailable = node('option',r.assignee+' (unavailable)');
+                unavailable.value = r.assignee;
+                unavailable.disabled = true;
+                select.append(unavailable);
+            }
+            select.value = r.assignee || '';
+            select.onchange = () => mutate('/assignment',{assignee:select.value || null});
+            controls.push(select);
+            owner.append(select);
+        } else {
+            owner.append(node('div',r.assignee || 'Unassigned'));
+            if (!r.assignee || r.assignee === identity.username) {
+                const claim = node('button',r.assignee ? 'Release' : 'Claim','secondary');
+                claim.type = 'button';
+                claim.setAttribute('aria-label',(r.assignee ? 'Release request: ' : 'Claim request: ')+r.description);
+                claim.onclick = () => mutate('/assignment',{assignee:r.assignee ? null : identity.username});
+                controls.push(claim);
+                owner.append(claim);
+            }
+        }
         const s = node('select');
         s.setAttribute('aria-label','Update request status: ' + name(r.category));
         for (const status of ['Submitted','In progress','Resolved']) {
@@ -157,18 +212,10 @@ async function loadAdmin(before = null, history = [], snapshot = null) {
             s.append(option);
         }
         s.value = r.status;
-        s.onchange = async () => {
-            const currentView = adminView;
-            s.disabled = true;
-            try {
-                await api('/admin/requests/'+encodeURIComponent(r.id),'PATCH',{status:s.value});
-                if (currentView === adminView) await loadAdmin(currentBefore, pageHistory, queueSnapshot);
-            } catch (error) {
-                s.value = r.status;
-                if (currentView === adminView) alert(error.message);
-            } finally { s.disabled = false; }
-        };
-        return [name(r.category),r.description,s];
+        s.disabled = !canUpdate;
+        if (canUpdate) controls.push(s);
+        s.onchange = () => mutate('',{status:s.value});
+        return [name(r.category),r.description,owner,s];
     })));
     $('#page-status').textContent = 'Page ' + (history.length + 1) + ' · ' + page.items.length + ' requests' + (page.items.length ? '' : ' · No requests on this page');
     $('#previous-page').disabled = history.length === 0;
