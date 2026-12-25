@@ -63,8 +63,12 @@ app.mount("/static", StaticFiles(directory=ROOT/"static"), name="static")
 def db():
     con=sqlite3.connect(DB, timeout=5)
     con.row_factory=sqlite3.Row
+    con.execute("PRAGMA foreign_keys=ON")
     try:
         con.execute("CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, category TEXT, description TEXT, status TEXT, created TEXT)")
+        con.execute("""CREATE TABLE IF NOT EXISTS request_workflow (
+            request_id TEXT PRIMARY KEY REFERENCES requests(id) ON DELETE CASCADE,
+            assignee TEXT, revision INTEGER NOT NULL)""")
         con.execute("CREATE TABLE IF NOT EXISTS submission_keys (key_hash BLOB PRIMARY KEY, payload_hash BLOB NOT NULL, request_id TEXT NOT NULL)")
         con.execute("CREATE TABLE IF NOT EXISTS metrics (id INTEGER PRIMARY KEY, path TEXT, status INTEGER, ms REAL, created TEXT)")
         con.execute("CREATE TABLE IF NOT EXISTS account_sessions (token_hash BLOB PRIMARY KEY, username TEXT NOT NULL, binding BLOB NOT NULL, expires INTEGER NOT NULL)")
@@ -235,7 +239,7 @@ def admin_requests(request: Request, before: int | None = Query(None, ge=1, le=2
     identity = authorized(request)
     where, params = [], []
     if identity["role"] == "staff":
-        where.append("category=?")
+        where.append("requests.category=?")
         params.append(identity["department"])
     with db() as con:
         # Freeze the newest visible row for this traversal, including Previous.
@@ -250,26 +254,86 @@ def admin_requests(request: Request, before: int | None = Query(None, ge=1, le=2
         if before is not None:
             where.append("rowid<?")
             params.append(before)
-        query = "SELECT rowid AS sequence, id, category, description, status, created FROM requests"
-        query += " WHERE " + " AND ".join(where) + " ORDER BY rowid DESC LIMIT ?"
+        query = """SELECT requests.rowid AS sequence, id, category, description, status, created,
+                          w.assignee, COALESCE(w.revision,0) AS revision
+                   FROM requests LEFT JOIN request_workflow w ON w.request_id=requests.id"""
+        # Qualify rowid because the workflow table also has a rowid.
+        where = [clause.replace("rowid", "requests.rowid") for clause in where]
+        query += " WHERE " + " AND ".join(where) + " ORDER BY requests.rowid DESC LIMIT ?"
         rows = [dict(r) for r in con.execute(query, (*params, limit + 1))]
     next_before = rows[limit - 1]["sequence"] if len(rows) > limit else None
     items = rows[:limit]
     for item in items:
         del item["sequence"]
-    return {"items": items, "next_before": next_before, "snapshot": snapshot}
-class StatusUpdate(BaseModel): status:str
-@app.patch("/api/admin/requests/{rid}")
-def update(rid:str,data:StatusUpdate,request:Request):
+    assignees = [{"username": username, "department": account["department"]}
+                 for username, account in sorted(ACCOUNTS.items()) if account["role"] == "staff"]
+    return {"items": items, "next_before": next_before, "snapshot": snapshot,
+            "assignees": assignees if identity["role"] == "admin" else []}
+
+class RevisionUpdate(BaseModel):
+    expected_revision: int = Field(ge=0, le=2**63-2)
+
+class StatusUpdate(RevisionUpdate):
+    status: str
+
+class AssignmentUpdate(RevisionUpdate):
+    assignee: str | None = Field(max_length=64)
+
+def workflow_row(con, rid, identity):
+    # Caller holds the write transaction; do not disclose other departments.
+    row = con.execute("""SELECT requests.category, w.assignee, COALESCE(w.revision,0) AS revision
+                         FROM requests LEFT JOIN request_workflow w ON w.request_id=requests.id
+                         WHERE requests.id=?""", (rid,)).fetchone()
+    if not row or (identity["role"] == "staff" and row["category"] != identity["department"]):
+        raise HTTPException(404, "Request not found")
+    return row
+
+def check_revision(row, expected):
+    if row["revision"] != expected:
+        raise HTTPException(409, "This request changed since you opened it. Refresh and try again.")
+
+def save_workflow(con, rid, assignee, revision):
+    con.execute("""INSERT INTO request_workflow VALUES (?,?,?)
+                   ON CONFLICT(request_id) DO UPDATE SET assignee=excluded.assignee, revision=excluded.revision""",
+                (rid, assignee, revision))
+
+@app.patch("/api/admin/requests/{rid}/assignment")
+def assign(rid: str, data: AssignmentUpdate, request: Request):
     identity = authorized(request)
-    if data.status not in ["Submitted","In progress","Resolved"]: raise HTTPException(400,"Invalid status")
-    query, params = "UPDATE requests SET status=? WHERE id=?", [data.status, rid]
-    if identity["role"] == "staff":
-        query += " AND category=?"
-        params.append(identity["department"])
     with db() as con:
-        if not con.execute(query, params).rowcount: raise HTTPException(404,"Request not found")
-    return {"ok":True}
+        con.execute("BEGIN IMMEDIATE")
+        row = workflow_row(con, rid, identity)
+        check_revision(row, data.expected_revision)
+        if identity["role"] == "staff":
+            username = identity["username"]
+            # Staff can claim an unassigned case or release their own, not
+            # assign it to a colleague or take over another person's case.
+            if not ((data.assignee == username and row["assignee"] is None)
+                    or (data.assignee is None and row["assignee"] == username)):
+                raise HTTPException(403, "You can only claim an unassigned case or release your own.")
+        if data.assignee is not None:
+            account = ACCOUNTS.get(data.assignee)
+            if not account or account["role"] != "staff" or account["department"] != row["category"]:
+                raise HTTPException(400, "Choose a configured staff account in this department.")
+        revision = row["revision"] + 1
+        save_workflow(con, rid, data.assignee, revision)
+    return {"ok": True, "revision": revision}
+
+@app.patch("/api/admin/requests/{rid}")
+def update(rid: str, data: StatusUpdate, request: Request):
+    identity = authorized(request)
+    if data.status not in ["Submitted", "In progress", "Resolved"]:
+        raise HTTPException(400, "Invalid status")
+    with db() as con:
+        con.execute("BEGIN IMMEDIATE")
+        row = workflow_row(con, rid, identity)
+        check_revision(row, data.expected_revision)
+        if identity["role"] == "staff" and row["assignee"] != identity["username"]:
+            raise HTTPException(403, "Claim this request before updating its status.")
+        con.execute("UPDATE requests SET status=? WHERE id=?", (data.status, rid))
+        revision = row["revision"] + 1
+        save_workflow(con, rid, row["assignee"], revision)
+    return {"ok": True, "revision": revision}
 @app.get("/api/admin/metrics")
 def metrics(request:Request):
     authorized(request, admin_only=True)

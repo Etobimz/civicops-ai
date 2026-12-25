@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 tmp=tempfile.TemporaryDirectory()
 os.environ["CIVIC_DB"]=str(Path(tmp.name)/"test.db")
 os.environ["CIVIC_ADMIN_PASSWORD"]="test-password"
-os.environ["CIVIC_STAFF_ACCOUNTS"] = '{"roads-clerk":{"password":"roads-test","department":"roads"},"waste-clerk":{"password":"waste-test","department":"waste"}}'
+os.environ["CIVIC_STAFF_ACCOUNTS"] = '{"roads-clerk":{"password":"roads-test","department":"roads"},"waste-clerk":{"password":"waste-test","department":"waste"},"roads-second":{"password":"roads-second-test","department":"roads"}}'
 from app import app, db
 
 class CivicTests(unittest.TestCase):
@@ -21,9 +21,9 @@ class CivicTests(unittest.TestCase):
         self.assertEqual(r.status_code,201)
         rid=r.json()["id"]
         self.assertEqual(self.client.get("/api/requests/"+rid).json()["status"],"Submitted")
-        self.assertEqual(self.client.patch("/api/admin/requests/"+rid,json={"status":"Resolved"}).status_code,401)
+        self.assertEqual(self.client.patch("/api/admin/requests/"+rid,json={"status":"Resolved","expected_revision":0}).status_code,401)
         self.assertEqual(self.client.post("/api/admin/login",json={"password":"test-password"}).status_code,200)
-        self.assertEqual(self.client.patch("/api/admin/requests/"+rid,json={"status":"Resolved"}).status_code,200)
+        self.assertEqual(self.client.patch("/api/admin/requests/"+rid,json={"status":"Resolved","expected_revision":0}).status_code,200)
         self.assertEqual(self.client.get("/api/requests/"+rid).json()["status"],"Resolved")
         self.assertEqual(self.client.get("/api/admin/metrics").status_code,200)
     def test_admin_protected(self):
@@ -35,7 +35,7 @@ class CivicTests(unittest.TestCase):
         self.client.post("/api/admin/login", json={"password": "test-password"})
         self.assertEqual(self.client.get(f"/api/requests/{rid}").status_code, 200)
         self.assertEqual(self.client.patch(f"/api/admin/requests/{rid}",
-                                          json={"status": "Resolved"}).status_code, 200)
+                                          json={"status":"Resolved","expected_revision":0}).status_code, 200)
         self.assertEqual(self.client.get(f"/api/missing/{rid}").status_code, 404)
         with db() as con:
             paths = [row["path"] for row in con.execute("SELECT path FROM metrics")]
@@ -61,7 +61,7 @@ class CivicTests(unittest.TestCase):
         client.cookies.set("civic_session", token)
         for path in ("/api/admin/metrics", "/api/admin/requests"):
             self.assertEqual(client.get(path).status_code, 401)
-        response = client.patch("/api/admin/requests/example", json={"status": "Resolved"})
+        response = client.patch("/api/admin/requests/example", json={"status":"Resolved","expected_revision":0})
         self.assertEqual(response.status_code, 401)
 
     def test_logout_revokes_only_the_current_login(self):
@@ -106,8 +106,10 @@ class CivicTests(unittest.TestCase):
         self.assertIn(roads, [r["id"] for r in page["items"]])
         self.assertNotIn(waste, [r["id"] for r in page["items"]])
         self.assertEqual(staff.get("/api/admin/metrics").status_code, 403)
-        self.assertEqual(staff.patch(f"/api/admin/requests/{waste}",json={"status":"Resolved"}).status_code, 404)
-        self.assertEqual(staff.patch(f"/api/admin/requests/{roads}",json={"status":"Resolved"}).status_code, 200)
+        self.assertEqual(staff.patch(f"/api/admin/requests/{waste}",json={"status":"Resolved","expected_revision":0}).status_code, 404)
+        self.assertEqual(staff.patch(f"/api/admin/requests/{roads}",json={"status":"Resolved","expected_revision":0}).status_code, 403)
+        self.assertEqual(staff.patch(f"/api/admin/requests/{roads}/assignment",json={"assignee":"roads-clerk","expected_revision":0}).status_code, 200)
+        self.assertEqual(staff.patch(f"/api/admin/requests/{roads}",json={"status":"Resolved","expected_revision":1}).status_code, 200)
         self.assertEqual(self.client.get(f"/api/requests/{roads}").json()["status"], "Resolved")
         self.assertEqual(self.client.get(f"/api/requests/{waste}").json()["status"], "Submitted")
         self.sign_in(self.client)
@@ -147,7 +149,8 @@ class CivicTests(unittest.TestCase):
         self.assertEqual([r["id"] for r in previous["items"]], first_ids)
         refreshed = staff.get("/api/admin/requests").json()
         self.assertEqual(refreshed["items"][0]["id"], newer)
-        self.assertEqual(staff.patch("/api/admin/requests/fictional-000",json={"status":"In progress"}).status_code, 200)
+        self.assertEqual(staff.patch("/api/admin/requests/fictional-000/assignment",json={"assignee":"roads-clerk","expected_revision":0}).status_code, 200)
+        self.assertEqual(staff.patch("/api/admin/requests/fictional-000",json={"status":"In progress","expected_revision":1}).status_code, 200)
         self.assertEqual(self.client.get("/api/requests/fictional-000").json()["status"], "In progress")
         self.assertEqual(staff.get("/api/admin/requests?limit=0").status_code, 422)
         self.assertEqual(staff.get("/api/admin/requests?before=-1").status_code, 422)
@@ -187,7 +190,7 @@ class CivicTests(unittest.TestCase):
             self.assertEqual(rows, 1)
         # A retry returns the original receipt even after staff changed the status.
         self.sign_in(self.client)
-        self.assertEqual(self.client.patch(f"/api/admin/requests/{rid}", json={"status":"Resolved"}).status_code, 200)
+        self.assertEqual(self.client.patch(f"/api/admin/requests/{rid}", json={"status":"Resolved","expected_revision":0}).status_code, 200)
         self.assertEqual(self.client.post("/api/requests", json=payload, headers=headers).json(), first.json())
         self.assertEqual(self.client.get(f"/api/requests/{rid}").json()["status"], "Resolved")
         distinct = self.client.post("/api/requests", json=payload,
@@ -226,3 +229,49 @@ class CivicTests(unittest.TestCase):
         missing = self.client.get("/api/requests/not-a-real-reference")
         self.assertEqual(missing.status_code,404)
         self.assertEqual(missing.headers["Cache-Control"],"no-store")
+
+    def test_case_assignment_and_revision_conflicts(self):
+        rid = self.client.post("/api/requests", json={"category":"roads","description":"Fictional pothole beside park"}).json()["id"]
+        path = f"/api/admin/requests/{rid}"
+        first, second = TestClient(app), TestClient(app)
+        for client, username, password in ((first,"roads-clerk","roads-test"),(second,"roads-second","roads-second-test")):
+            self.assertEqual(client.post("/api/admin/login",json={"username":username,"password":password}).status_code,200)
+        self.assertEqual(first.patch(path+"/assignment",json={"assignee":"roads-second","expected_revision":0}).status_code,403)
+        self.assertEqual(first.patch(path+"/assignment",json={"assignee":"roads-clerk","expected_revision":0}).status_code,200)
+        self.assertEqual(second.patch(path+"/assignment",json={"assignee":"roads-second","expected_revision":0}).status_code,409)
+        self.assertEqual(second.patch(path+"/assignment",json={"assignee":"roads-second","expected_revision":1}).status_code,403)
+        self.assertEqual(second.patch(path,json={"status":"Resolved","expected_revision":1}).status_code,403)
+        self.assertEqual(first.patch(path,json={"status":"In progress","expected_revision":1}).status_code,200)
+        self.assertEqual(first.patch(path,json={"status":"Resolved","expected_revision":1}).status_code,409)
+        self.sign_in(self.client)
+        self.assertEqual(self.client.patch(path+"/assignment",json={"assignee":"waste-clerk","expected_revision":2}).status_code,400)
+        self.assertEqual(self.client.patch(path+"/assignment",json={"assignee":"missing-account","expected_revision":2}).status_code,400)
+        self.assertEqual(self.client.patch(path+"/assignment",json={"assignee":"roads-second","expected_revision":2}).status_code,200)
+        self.assertEqual(first.patch(path,json={"status":"Resolved","expected_revision":3}).status_code,403)
+        self.assertEqual(second.patch(path,json={"status":"Resolved","expected_revision":3}).status_code,200)
+        self.assertEqual(second.patch(path+"/assignment",json={"assignee":None,"expected_revision":4}).status_code,200)
+        row = next(r for r in second.get("/api/admin/requests").json()["items"] if r["id"]==rid)
+        self.assertIsNone(row["assignee"])
+        self.assertEqual(row["revision"],5)
+        self.assertEqual(row["status"],"Resolved")
+        public = TestClient(app).get(f"/api/requests/{rid}").json()
+        self.assertEqual(public["status"],"Resolved")
+        self.assertNotIn("assignee",public)
+        self.assertNotIn("revision",public)
+        self.assertEqual(TestClient(app).patch(path+"/assignment",json={"assignee":None,"expected_revision":5}).status_code,401)
+
+    def test_concurrent_claim_has_one_winner(self):
+        rid = self.client.post("/api/requests",json={"category":"roads","description":"Fictional damaged crossing"}).json()["id"]
+        first, second = TestClient(app), TestClient(app)
+        self.assertEqual(first.post("/api/admin/login",json={"username":"roads-clerk","password":"roads-test"}).status_code,200)
+        self.assertEqual(second.post("/api/admin/login",json={"username":"roads-second","password":"roads-second-test"}).status_code,200)
+        def claim(pair):
+            client, username = pair
+            return client.patch(f"/api/admin/requests/{rid}/assignment",json={"assignee":username,"expected_revision":0})
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            responses = list(pool.map(claim,[(first,"roads-clerk"),(second,"roads-second")]))
+        self.assertEqual(sorted(r.status_code for r in responses),[200,409])
+        with db() as con:
+            row = con.execute("SELECT assignee, revision FROM request_workflow WHERE request_id=?",(rid,)).fetchone()
+        self.assertIn(row["assignee"],["roads-clerk","roads-second"])
+        self.assertEqual(row["revision"],1)
