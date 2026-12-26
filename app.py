@@ -26,6 +26,35 @@ SERVICES = [
     {"id":"permits","name":"Permits & planning","description":"Ask about construction permits, renovations or zoning.","icon":"permit"},
     {"id":"general","name":"General inquiries","description":"Get help with other municipal services.","icon":"help"},
 ]
+# One catalogue drives both the resident form and server validation.
+# Only reports requiring an on-site visit ask for a fictional location.
+ISSUES = {
+    "roads": {
+        "pothole": ("Pothole", "Enter an intersection or nearby landmark for the pothole."),
+        "streetlight": ("Streetlight outage", "Enter the nearest intersection or pole number."),
+    },
+    "waste": {
+        "missed_pickup": ("Missed collection", "Enter the collection block or a nearby landmark."),
+        "collection_schedule": ("Collection schedule", None),
+    },
+    "parks": {
+        "playground": ("Damaged playground", "Enter the park name and play area."),
+        "park_maintenance": ("Park maintenance", "Enter the park name and nearest landmark."),
+    },
+    "water": {
+        "blocked_drain": ("Blocked storm drain", "Enter the nearest intersection or landmark."),
+        "water_leak": ("Water leak", "Enter the street and nearest landmark."),
+    },
+    "permits": {
+        "renovation": ("Renovation permit question", None),
+        "zoning": ("Zoning question", None),
+    },
+    "general": {
+        "office_hours": ("Office hours", None),
+        "service_help": ("Help finding a service", None),
+    },
+}
+
 def load_accounts():
     # Staff credentials are provisioned outside the app, never in the repository.
     accounts = {}
@@ -72,6 +101,11 @@ def db():
         con.execute("""CREATE TABLE IF NOT EXISTS request_details (
             request_id TEXT PRIMARY KEY REFERENCES requests(id) ON DELETE CASCADE,
             issue_type TEXT NOT NULL, incident_location TEXT NOT NULL)""")
+        con.execute("""CREATE TABLE IF NOT EXISTS department_changes (
+            request_id TEXT NOT NULL REFERENCES requests(id) ON DELETE CASCADE,
+            revision INTEGER NOT NULL, previous TEXT NOT NULL, destination TEXT NOT NULL,
+            actor TEXT NOT NULL, reason TEXT NOT NULL, changed_at TEXT NOT NULL,
+            PRIMARY KEY (request_id, revision))""")
         con.execute("CREATE TABLE IF NOT EXISTS submission_keys (key_hash BLOB PRIMARY KEY, payload_hash BLOB NOT NULL, request_id TEXT NOT NULL)")
         con.execute("CREATE TABLE IF NOT EXISTS metrics (id INTEGER PRIMARY KEY, path TEXT, status INTEGER, ms REAL, created TEXT)")
         con.execute("CREATE TABLE IF NOT EXISTS account_sessions (token_hash BLOB PRIMARY KEY, username TEXT NOT NULL, binding BLOB NOT NULL, expires INTEGER NOT NULL)")
@@ -130,7 +164,14 @@ def health():
     with db() as con: con.execute("SELECT 1")
     return {"status":"ok","database":"ok","process_uptime_seconds":int(time.monotonic()-BOOT_TIME)}
 @app.get("/api/services")
-def services(): return SERVICES
+def services():
+    return [
+        {**service, "issues": [
+            {"id": key, "label": label, "location_prompt": prompt}
+            for key, (label, prompt) in ISSUES[service["id"]].items()
+        ]}
+        for service in SERVICES
+    ]
 
 class TextInput(BaseModel): text:str=Field(min_length=3,max_length=500)
 @app.post("/api/assistant")
@@ -160,12 +201,14 @@ def create(data:NewRequest, request: Request):
         raise HTTPException(422, "Describe the issue in at least 8 characters, excluding surrounding spaces.")
     issue_type = (data.issue_type or "").strip() or None
     location = (data.incident_location or "").strip() or None
-    if issue_type is not None and (data.category != "roads" or issue_type != "pothole"):
+    choices = ISSUES[data.category]
+    if issue_type and issue_type not in choices:
         report_field_error("issue_type", "Choose a valid issue type for this department.")
-    if issue_type == "pothole" and not location:
-        report_field_error("incident_location", "Enter an intersection or nearby landmark for the pothole.")
-    if issue_type is None and location:
-        report_field_error("incident_location", "Only provide a separate location for a pothole report.")
+    prompt = choices[issue_type][1] if issue_type else None
+    if prompt and not location:
+        report_field_error("incident_location", prompt)
+    if location and not prompt:
+        report_field_error("incident_location", "This request does not need a location.")
     # A random key identifies one submission attempt, not one description.
     # The key is optional for compatibility with existing API clients.
     key = request.headers.get("Idempotency-Key")
@@ -193,7 +236,7 @@ def create(data:NewRequest, request: Request):
         con.execute("INSERT INTO requests VALUES (?,?,?,?,?)",
                     (rid, data.category, description, "Submitted", now()))
         if issue_type is not None:
-            con.execute("INSERT INTO request_details VALUES (?,?,?)", (rid, issue_type, location))
+            con.execute("INSERT INTO request_details VALUES (?,?,?)", (rid, issue_type, location or ""))
         if key_hash is not None:
             con.execute("INSERT INTO submission_keys VALUES (?,?,?)", (key_hash, payload_hash, rid))
     return {"id":rid,"status":"Submitted"}
@@ -279,7 +322,7 @@ def admin_requests(request: Request, before: int | None = Query(None, ge=1, le=2
             params.append(before)
         query = """SELECT requests.rowid AS sequence, id, category, description, status, created,
                                                     w.assignee, COALESCE(w.revision,0) AS revision,
-                          d.issue_type, d.incident_location
+                          d.issue_type, NULLIF(d.incident_location, '') AS incident_location
                    FROM requests LEFT JOIN request_workflow w ON w.request_id=requests.id
                    LEFT JOIN request_details d ON d.request_id=requests.id"""
         # Qualify rowid because the workflow table also has a rowid.
@@ -321,6 +364,43 @@ def save_workflow(con, rid, assignee, revision):
     con.execute("""INSERT INTO request_workflow VALUES (?,?,?)
                    ON CONFLICT(request_id) DO UPDATE SET assignee=excluded.assignee, revision=excluded.revision""",
                 (rid, assignee, revision))
+
+class DepartmentChange(RevisionUpdate):
+    category: str
+    reason: str = Field(max_length=240)
+
+@app.patch("/api/admin/requests/{rid}/department")
+def transfer(rid: str, data: DepartmentChange, request: Request):
+    identity = authorized(request, admin_only=True)
+    reason = data.reason.strip()
+    if not reason:
+        raise HTTPException(422, "Enter a reason for this correction.")
+    if data.category not in ISSUES:
+        raise HTTPException(400, "Choose a valid destination department.")
+    with db() as con:
+        con.execute("BEGIN IMMEDIATE")
+        row = workflow_row(con, rid, identity)
+        check_revision(row, data.expected_revision)
+        if row["category"] == data.category:
+            raise HTTPException(400, "Choose a different department.")
+        revision = row["revision"] + 1
+        # The original reported issue, submission key and status stay intact.
+        con.execute("UPDATE requests SET category=? WHERE id=?", (data.category, rid))
+        save_workflow(con, rid, None, revision)
+        con.execute("""INSERT INTO department_changes
+                       (request_id, revision, previous, destination, actor, reason, changed_at)
+                       VALUES (?,?,?,?,?,?,?)""",
+                    (rid, revision, row["category"], data.category, identity["username"], reason, now()))
+    return {"ok": True, "revision": revision}
+
+@app.get("/api/admin/requests/{rid}/department-history")
+def department_history(rid: str, request: Request):
+    identity = authorized(request, admin_only=True)
+    with db() as con:
+        workflow_row(con, rid, identity)
+        return [dict(row) for row in con.execute(
+            """SELECT revision, previous, destination, actor, reason, changed_at
+               FROM department_changes WHERE request_id=? ORDER BY revision DESC""", (rid,))]
 
 @app.patch("/api/admin/requests/{rid}/assignment")
 def assign(rid: str, data: AssignmentUpdate, request: Request):
@@ -375,4 +455,9 @@ def metrics(request:Request):
             elif row["path"] not in known_paths:
                 row["path"] = "/api/(unmatched)"
         counts=[dict(r) for r in con.execute("SELECT status, COUNT(*) AS count FROM requests GROUP BY status")]
-    return {**summary,"recent":recent,"request_counts":counts,"uptime_seconds":int(time.monotonic()-BOOT_TIME)}
+        workload = [dict(r) for r in con.execute("""
+            SELECT category, COUNT(*) AS open_count,
+                   SUM(CASE WHEN w.assignee IS NULL THEN 1 ELSE 0 END) AS unassigned
+            FROM requests LEFT JOIN request_workflow w ON requests.id=w.request_id
+            WHERE status != 'Resolved' GROUP BY category""")]
+    return {**summary,"workload":workload,"recent":recent,"request_counts":counts,"uptime_seconds":int(time.monotonic()-BOOT_TIME)}

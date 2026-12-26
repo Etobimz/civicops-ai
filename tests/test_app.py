@@ -327,3 +327,103 @@ class CivicTests(unittest.TestCase):
         row = next(r for r in self.client.get("/api/admin/requests").json()["items"] if r["id"] == created.json()["id"])
         self.assertIsNone(row["issue_type"])
         self.assertIsNone(row["incident_location"])
+
+    def test_all_service_types_and_location_rules(self):
+        services = self.client.get("/api/services").json()
+        self.assertEqual({s["id"] for s in services}, {"roads","parks","water","waste","permits","general"})
+        seen = set()
+        for service in services:
+            self.assertTrue(service["issues"])
+            for issue in service["issues"]:
+                with self.subTest(issue=issue["id"]):
+                    self.assertNotIn(issue["id"], seen)
+                    seen.add(issue["id"])
+                    payload = {"category":service["id"], "issue_type":issue["id"],
+                               "description":"Fictional service request"}
+                    key = {"Idempotency-Key":secrets.token_urlsafe(24)}
+                    invalid = dict(payload)
+                    if issue["location_prompt"]:
+                        payload["incident_location"] = "Northhaven Library"
+                    else:
+                        invalid["incident_location"] = "Unnecessary location"
+                    bad = self.client.post("/api/requests", json=invalid, headers=key)
+                    self.assertEqual(bad.status_code, 422)
+                    self.assertEqual(bad.json()["detail"][0]["loc"][-1], "incident_location")
+                    result = self.client.post("/api/requests", json=payload, headers=key)
+                    self.assertEqual(result.status_code, 201)
+                    self.assertEqual(self.client.post("/api/requests", json=payload, headers=key).json(), result.json())
+                    other = "water" if service["id"] != "water" else "parks"
+                    self.assertEqual(self.client.post("/api/requests", json={**payload, "category":other}).status_code, 422)
+
+    def test_department_transfer_access_history_and_private_tracking(self):
+        payload = {"category":"roads","issue_type":"streetlight","incident_location":"Demo Lane",
+                   "description":"Uncollected recycling next to the streetlight"}
+        headers = {"Idempotency-Key":secrets.token_urlsafe(24)}
+        receipt = self.client.post("/api/requests",json=payload,headers=headers).json()
+        rid = receipt["id"]
+        path = f"/api/admin/requests/{rid}"
+        change = {"category":"waste","reason":"  Collection issue  ","expected_revision":1}
+        self.assertEqual(self.client.patch(path+"/department",json=change).status_code,401)
+        self.assertEqual(self.client.get(path+"/department-history").status_code,401)
+        roads, waste = TestClient(app), TestClient(app)
+        for staff, department in [(roads, "roads"), (waste, "waste")]:
+            self.assertEqual(staff.post("/api/admin/login", json={
+                "username":department+"-clerk", "password":department+"-test"}).status_code, 200)
+            self.assertEqual(staff.patch(path+"/department",json=change).status_code,403)
+            self.assertEqual(staff.get(path+"/department-history").status_code,403)
+        self.assertEqual(roads.patch(path+"/assignment",json={"assignee":"roads-clerk","expected_revision":0}).status_code,200)
+        self.sign_in(self.client)
+        for fields, status in [({"expected_revision":0},409),({"reason":"   "},422),
+                               ({"reason":"x"*241},422),({"category":"roads"},400),({"category":"unknown"},400)]:
+            self.assertEqual(self.client.patch(path+"/department",json={**change, **fields}).status_code,status)
+        self.assertEqual(self.client.get(path+"/department-history").json(),[])
+        result = self.client.patch(path+"/department",json=change)
+        self.assertEqual(result.json()["revision"],2)
+        self.assertEqual(self.client.patch(path+"/department",json=change).status_code,409)
+        self.assertEqual(roads.patch(path,json={"status":"Resolved","expected_revision":2}).status_code,404)
+        self.assertNotIn(rid,[r["id"] for r in roads.get("/api/admin/requests").json()["items"]])
+        item = next(r for r in waste.get("/api/admin/requests").json()["items"] if r["id"] == rid)
+        self.assertIsNone(item["assignee"])
+        self.assertEqual(item["incident_location"],"Demo Lane")
+        self.assertNotIn("reason",item)
+        self.assertEqual(waste.patch(path+"/assignment",json={"assignee":"waste-clerk","expected_revision":2}).status_code,200)
+        self.assertEqual(waste.patch(path,json={"status":"In progress","expected_revision":3}).status_code,200)
+        self.assertEqual(self.client.post("/api/requests",json=payload,headers=headers).json(),receipt)
+        public = TestClient(app).get(f"/api/requests/{rid}").json()
+        self.assertEqual(set(public),{"id","category","status","created"})
+        self.assertEqual((public["category"],public["status"]),("waste","In progress"))
+        history = self.client.get(path+"/department-history")
+        self.assertEqual(history.headers["cache-control"],"no-store")
+        entry, = history.json()
+        self.assertEqual([entry[k] for k in ("previous","destination","reason","actor","revision")],
+                         ["roads","waste","Collection issue","admin",2])
+        self.assertTrue(entry["changed_at"])
+        self.assertNotIn(rid,self.client.get("/api/admin/metrics").text)
+
+    def test_competing_transfers_only_one_succeeds(self):
+        rid = self.client.post("/api/requests", json={"category":"general","description":"Fictional inquiry"}).json()["id"]
+        clients = [TestClient(app),TestClient(app)]
+        for client in clients:
+            self.sign_in(client)
+        path = f"/api/admin/requests/{rid}"
+        def move(client, category):
+            return client.patch(path+"/department",json={"category":category,"reason":"Change routing","expected_revision":0})
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(move, clients, ["parks","permits"]))
+        self.assertEqual(sorted(r.status_code for r in results),[200,409])
+        entry, = clients[0].get(path+"/department-history").json()
+        self.assertEqual(entry["destination"],self.client.get(f"/api/requests/{rid}").json()["category"])
+
+    def test_workload_spans_pages_and_excludes_resolved(self):
+        with db() as con:
+            con.execute("DELETE FROM requests")
+            con.executemany("INSERT INTO requests VALUES (?,?,?,?,?)",[
+                (f"demo-{i}","waste","Demo collection","Submitted","2026-12-26") for i in range(54)])
+        self.sign_in(self.client)
+        path = "/api/admin/requests/demo-"
+        self.client.patch(path+"0/assignment",json={"expected_revision":0,"assignee":"waste-clerk"})
+        self.client.patch(path+"1",json={"status":"Resolved","expected_revision":0})
+        self.client.patch(path+"2/department",json={"category":"water","reason":"Drain issue","expected_revision":0})
+        workload = self.client.get("/api/admin/metrics").json()["workload"]
+        self.assertCountEqual(workload, [{"category":"waste","open_count":52,"unassigned":51},
+                                         {"category":"water","open_count":1,"unassigned":1}])
