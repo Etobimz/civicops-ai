@@ -69,6 +69,9 @@ def db():
         con.execute("""CREATE TABLE IF NOT EXISTS request_workflow (
             request_id TEXT PRIMARY KEY REFERENCES requests(id) ON DELETE CASCADE,
             assignee TEXT, revision INTEGER NOT NULL)""")
+        con.execute("""CREATE TABLE IF NOT EXISTS request_details (
+            request_id TEXT PRIMARY KEY REFERENCES requests(id) ON DELETE CASCADE,
+            issue_type TEXT NOT NULL, incident_location TEXT NOT NULL)""")
         con.execute("CREATE TABLE IF NOT EXISTS submission_keys (key_hash BLOB PRIMARY KEY, payload_hash BLOB NOT NULL, request_id TEXT NOT NULL)")
         con.execute("CREATE TABLE IF NOT EXISTS metrics (id INTEGER PRIMARY KEY, path TEXT, status INTEGER, ms REAL, created TEXT)")
         con.execute("CREATE TABLE IF NOT EXISTS account_sessions (token_hash BLOB PRIMARY KEY, username TEXT NOT NULL, binding BLOB NOT NULL, expires INTEGER NOT NULL)")
@@ -143,19 +146,37 @@ def assistant(data:TextInput):
 class NewRequest(BaseModel):
     category:str
     description:str=Field(max_length=500)
+    issue_type: str | None = Field(default=None, max_length=32)
+    incident_location: str | None = Field(default=None, max_length=160)
+
+def report_field_error(field, message):
+    raise HTTPException(422, [{"loc": ["body", field], "msg": message}])
+
 @app.post("/api/requests", status_code=201)
 def create(data:NewRequest, request: Request):
     if data.category not in {s["id"] for s in SERVICES}: raise HTTPException(400,"Unknown category")
     description = data.description.strip()
     if len(description) < 8:
         raise HTTPException(422, "Describe the issue in at least 8 characters, excluding surrounding spaces.")
+    issue_type = (data.issue_type or "").strip() or None
+    location = (data.incident_location or "").strip() or None
+    if issue_type is not None and (data.category != "roads" or issue_type != "pothole"):
+        report_field_error("issue_type", "Choose a valid issue type for this department.")
+    if issue_type == "pothole" and not location:
+        report_field_error("incident_location", "Enter an intersection or nearby landmark for the pothole.")
+    if issue_type is None and location:
+        report_field_error("incident_location", "Only provide a separate location for a pothole report.")
     # A random key identifies one submission attempt, not one description.
     # The key is optional for compatibility with existing API clients.
     key = request.headers.get("Idempotency-Key")
     if key is not None and not re.fullmatch(r"[A-Za-z0-9_-]{22,128}", key):
         raise HTTPException(400, "Invalid submission key.")
     key_hash = token_hash(key) if key is not None else None
-    payload_hash = token_hash(json.dumps([data.category, description], ensure_ascii=False))
+    # Preserve the legacy fingerprint for reports without structured details.
+    payload = [data.category, description]
+    if issue_type is not None:
+        payload.extend([issue_type, location])
+    payload_hash = token_hash(json.dumps(payload, ensure_ascii=False))
     with db() as con:
         # Serialize the check and insert, even for concurrent requests/workers.
         con.execute("BEGIN IMMEDIATE")
@@ -171,6 +192,8 @@ def create(data:NewRequest, request: Request):
         rid = secrets.token_urlsafe(14)
         con.execute("INSERT INTO requests VALUES (?,?,?,?,?)",
                     (rid, data.category, description, "Submitted", now()))
+        if issue_type is not None:
+            con.execute("INSERT INTO request_details VALUES (?,?,?)", (rid, issue_type, location))
         if key_hash is not None:
             con.execute("INSERT INTO submission_keys VALUES (?,?,?)", (key_hash, payload_hash, rid))
     return {"id":rid,"status":"Submitted"}
@@ -255,8 +278,10 @@ def admin_requests(request: Request, before: int | None = Query(None, ge=1, le=2
             where.append("rowid<?")
             params.append(before)
         query = """SELECT requests.rowid AS sequence, id, category, description, status, created,
-                          w.assignee, COALESCE(w.revision,0) AS revision
-                   FROM requests LEFT JOIN request_workflow w ON w.request_id=requests.id"""
+                                                    w.assignee, COALESCE(w.revision,0) AS revision,
+                          d.issue_type, d.incident_location
+                   FROM requests LEFT JOIN request_workflow w ON w.request_id=requests.id
+                   LEFT JOIN request_details d ON d.request_id=requests.id"""
         # Qualify rowid because the workflow table also has a rowid.
         where = [clause.replace("rowid", "requests.rowid") for clause in where]
         query += " WHERE " + " AND ".join(where) + " ORDER BY requests.rowid DESC LIMIT ?"

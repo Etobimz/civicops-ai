@@ -275,3 +275,55 @@ class CivicTests(unittest.TestCase):
             row = con.execute("SELECT assignee, revision FROM request_workflow WHERE request_id=?",(rid,)).fetchone()
         self.assertIn(row["assignee"],["roads-clerk","roads-second"])
         self.assertEqual(row["revision"],1)
+
+    def test_pothole_details_staff_scope_retry_and_tracking(self):
+        payload = {"category":"roads", "description":"Fictional deep pothole in lane",
+                   "issue_type":"pothole", "incident_location":"  Maple Street at Lake Road  "}
+        headers = {"Idempotency-Key": secrets.token_urlsafe(24)}
+        first = self.client.post("/api/requests", json=payload, headers=headers)
+        self.assertEqual(first.status_code, 201)
+        rid = first.json()["id"]
+        # A second client repeats the request after the first response is lost.
+        retry = TestClient(app).post("/api/requests", json={**payload, "incident_location":"Maple Street at Lake Road"}, headers=headers)
+        self.assertEqual(retry.json(), first.json())
+        self.assertEqual(self.client.post("/api/requests",json={**payload,"incident_location":"Demo Library"},headers=headers).status_code,409)
+        with db() as con:
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM request_details WHERE request_id=?", (rid,)).fetchone()[0],1)
+        public = TestClient(app).get(f"/api/requests/{rid}").json()
+        self.assertNotIn("incident_location", public)
+        self.assertNotIn("description", public)
+        self.assertNotIn("issue_type", public)
+        roads, waste = TestClient(app), TestClient(app)
+        self.assertEqual(roads.post("/api/admin/login",json={"username":"roads-clerk","password":"roads-test"}).status_code,200)
+        self.assertEqual(waste.post("/api/admin/login",json={"username":"waste-clerk","password":"waste-test"}).status_code,200)
+        row = next(r for r in roads.get("/api/admin/requests").json()["items"] if r["id"] == rid)
+        self.assertEqual(row["issue_type"],"pothole")
+        self.assertEqual(row["incident_location"],"Maple Street at Lake Road")
+        self.assertNotIn(rid,[r["id"] for r in waste.get("/api/admin/requests").json()["items"]])
+        path = f"/api/admin/requests/{rid}"
+        self.assertEqual(waste.patch(path+"/assignment",json={"assignee":"waste-clerk","expected_revision":0}).status_code,404)
+        self.assertEqual(roads.patch(path+"/assignment",json={"assignee":"roads-clerk","expected_revision":0}).status_code,200)
+        self.assertEqual(roads.patch(path,json={"status":"In progress","expected_revision":1}).status_code,200)
+        self.assertEqual(self.client.get(f"/api/requests/{rid}").json()["status"],"In progress")
+
+    def test_structured_report_validation_and_legacy_compatibility(self):
+        legacy = {"category":"roads", "description":"Fictional damaged roadway"}
+        key = {"Idempotency-Key":secrets.token_urlsafe(24)}
+        for extras in (
+            {"issue_type":"pothole","incident_location":"  "},
+            {"issue_type":"pothole","incident_location":"x"*161},
+            {"issue_type":"unknown","incident_location":"Demo Library"},
+            {"category":"waste","issue_type":"pothole","incident_location":"Demo Library"},
+            {"incident_location":"Demo Library"},
+        ):
+            response = self.client.post("/api/requests",json={**legacy,**extras},headers=key)
+            self.assertEqual(response.status_code,422)
+            self.assertEqual(response.json()["detail"][0]["loc"][0],"body")
+        created = self.client.post("/api/requests",json=legacy,headers=key)
+        self.assertEqual(created.status_code,201)
+        retry = self.client.post("/api/requests",json={**legacy,"issue_type":None,"incident_location":None},headers=key)
+        self.assertEqual(retry.json(),created.json())
+        self.sign_in(self.client)
+        row = next(r for r in self.client.get("/api/admin/requests").json()["items"] if r["id"] == created.json()["id"])
+        self.assertIsNone(row["issue_type"])
+        self.assertIsNone(row["incident_location"])
