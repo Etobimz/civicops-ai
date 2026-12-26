@@ -37,11 +37,15 @@ async function api(path, method = 'GET', data, headers = {}) {
             expiryTimer = setTimeout(() => clearAdmin('Session expired. Please sign in again.'), seconds * 1000);
         }
     }
-    if (!res.ok) throw Error(typeof result.detail === 'string' ? result.detail : 'Please check your input.');
+    if (!res.ok) {
+        const error = Error(typeof result.detail === 'string' ? result.detail : 'Please check your input.');
+        error.details = result.detail;
+        throw error;
+    }
     return result;
 }
 function report(id,message){let el=$(id);el.replaceChildren(node('div',message,'result'))}
-function show(id){document.querySelectorAll('.view').forEach(v=>v.classList.toggle('hidden',v.id!==id));window.scrollTo(0,0);if(id==='admin')loadAdmin().catch(()=>{})}
+function show(id){document.querySelectorAll('.view').forEach(v=>v.classList.toggle('hidden',v.id!==id));window.scrollTo(0,0);if(id==='submit')syncIssueFields();if(id==='admin')loadAdmin().catch(()=>{})}
 document.querySelectorAll('[data-view]').forEach(b=>b.addEventListener('click',e=>{e.preventDefault();show(b.dataset.view)}));
 let services=[];const icons={roads:'↗',waste:'♻',parks:'♧',water:'≈',permits:'▤',general:'?'};const name=id=>services.find(s=>s.id===id)?.name||id;
 async function init(){services=await api('/services');services.forEach(s=>{let b=node('button',undefined,'service');b.append(node('span',icons[s.id]),node('strong',s.name),node('small',s.description),node('b','Request service →'));b.addEventListener('click',()=>{$('#category').value=s.id;show('submit')});$('#services').append(b);let o=node('option',s.name);o.value=s.id;$('#category').append(o)})}
@@ -50,6 +54,51 @@ $('#assistant-form').onsubmit=async e=>{e.preventDefault();try{let a=await api('
 // report or a successful submission starts a different attempt.
 let pendingSubmission = null;
 let submitting = false;
+const requestFields = ['category', 'issue-type', 'incident-location', 'description'];
+function clearRequestErrors() {
+    $('#request-errors').replaceChildren();
+    for (const field of requestFields) {
+        $('#' + field).removeAttribute('aria-invalid');
+        $('#' + field + '-error').textContent = '';
+    }
+}
+function displayRequestErrors(errors) {
+    clearRequestErrors();
+    const list = node('ul');
+    for (const field of requestFields) {
+        if (!errors[field]) continue;
+        const input = $('#' + field);
+        input.setAttribute('aria-invalid', 'true');
+        $('#' + field + '-error').textContent = errors[field];
+        const link = node('a', errors[field]);
+        link.href = '#' + field;
+        link.onclick = event => { event.preventDefault(); input.focus(); };
+        const item = node('li');
+        item.append(link);
+        list.append(item);
+    }
+    if (!list.children.length) return false;
+    $('#request-errors').append(node('strong', 'Please correct the following:'), list);
+    $('#' + requestFields.find(field => errors[field])).focus();
+    return true;
+}
+function syncIssueFields() {
+    const roads = $('#category').value === 'roads';
+    const pothole = roads && $('#issue-type').value === 'pothole';
+    $('#issue-fields').classList.toggle('hidden', !roads);
+    $('#location-fields').classList.toggle('hidden', !pothole);
+    $('#issue-type').disabled = submitting || !roads;
+    $('#incident-location').disabled = submitting || !pothole;
+    $('#incident-location').required = pothole;
+}
+for (const field of requestFields) {
+    $('#' + field).addEventListener('input', () => {
+        clearRequestErrors();
+        syncIssueFields();
+    });
+}
+$('#category').addEventListener('change', syncIssueFields);
+$('#issue-type').addEventListener('change', syncIssueFields);
 function submissionKey() {
     return Array.from(crypto.getRandomValues(new Uint8Array(24)), b => b.toString(16).padStart(2, '0')).join('');
 }
@@ -58,12 +107,20 @@ $('#request-form').onsubmit = async e => {
     if (submitting) return;
     const category = $('#category').value;
     const description = $('#description').value.trim();
-    if (description.length < 8) {
-        report('#request-result', 'Describe the issue in at least 8 characters, excluding surrounding spaces.');
-        $('#description').focus();
+    const issue_type = category === 'roads' ? $('#issue-type').value || null : null;
+    const incident_location = issue_type === 'pothole' ? $('#incident-location').value.trim() : null;
+    const errors = {};
+    if (!services.some(s => s.id === category)) errors.category = 'Choose a service department.';
+    if (issue_type === 'pothole' && !incident_location) errors['incident-location'] = 'Enter an intersection or nearby landmark for the pothole.';
+    if (incident_location && incident_location.length > 160) errors['incident-location'] = 'Use no more than 160 characters for the location.';
+    if (description.length < 8 || description.length > 500) errors.description = 'Describe the issue in 8–500 characters, excluding surrounding spaces.';
+    clearRequestErrors();
+    if (Object.keys(errors).length) {
+        $('#request-result').replaceChildren();
+        displayRequestErrors(errors);
         return;
     }
-    const payload = JSON.stringify([category, description]);
+    const payload = JSON.stringify([category, description, issue_type, incident_location]);
     const submit = $('#submit-request');
     try {
         if (!pendingSubmission || pendingSubmission.payload !== payload) {
@@ -71,8 +128,9 @@ $('#request-form').onsubmit = async e => {
         }
         submitting = true;
         submit.disabled = $('#category').disabled = $('#description').disabled = true;
+        syncIssueFields();
         report('#request-result', 'Submitting your report…');
-        const result = await api('/requests', 'POST', {category, description},
+        const result = await api('/requests', 'POST', {category, description, issue_type, incident_location},
                                  {'Idempotency-Key': pendingSubmission.key});
         pendingSubmission = null;
         report('#request-result', 'Submitted. Keep your tracking reference private: ' + result.id);
@@ -82,13 +140,30 @@ $('#request-form').onsubmit = async e => {
         $('#request-result').append(track);
         if ($('#description').value.trim() === description && $('#category').value === category) {
             $('#description').value = '';
+            $('#issue-type').value = '';
+            $('#incident-location').value = '';
         }
         $('#reference').value = result.id;
     } catch (error) {
-        report('#request-result', error.message + ' Your details are still here. Retry without editing if the response was lost.');
+        submitting = false;
+        submit.disabled = $('#category').disabled = $('#description').disabled = false;
+        syncIssueFields();
+        const fieldErrors = {};
+        if (Array.isArray(error.details)) {
+            for (const detail of error.details) {
+                const field = String(detail.loc?.at(-1) || '').replaceAll('_', '-');
+                if (requestFields.includes(field) && !$('#' + field).disabled) fieldErrors[field] = detail.msg;
+            }
+        }
+        if (displayRequestErrors(fieldErrors)) {
+            report('#request-result', 'Your details are still here. Correct the fields and submit again.');
+        } else {
+            report('#request-result', error.message + ' Your details are still here. Retry without editing if the response was lost.');
+        }
     } finally {
         submitting = false;
         submit.disabled = $('#category').disabled = $('#description').disabled = false;
+        syncIssueFields();
     }
 };
 let trackingView = 0;
@@ -215,7 +290,12 @@ async function loadAdmin(before = null, history = [], snapshot = null) {
         s.disabled = !canUpdate;
         if (canUpdate) controls.push(s);
         s.onchange = () => mutate('',{status:s.value});
-        return [name(r.category),r.description,owner,s];
+        const details = node('div');
+        details.append(node('div', r.description));
+        if (r.issue_type === 'pothole') {
+            details.append(node('strong', 'Pothole'), node('div', 'Location: ' + r.incident_location));
+        }
+        return [name(r.category),details,owner,s];
     })));
     $('#page-status').textContent = 'Page ' + (history.length + 1) + ' · ' + page.items.length + ' requests' + (page.items.length ? '' : ' · No requests on this page');
     $('#previous-page').disabled = history.length === 0;
