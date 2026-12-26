@@ -22,11 +22,24 @@ uvicorn app:app --reload
 ```
 Open http://127.0.0.1:8000, then Administration to log in. Use fictional information only. Run tests with `python -m unittest discover -s tests -v`.
 
-## Proposed four-week release plan
-1. Week 1: baseline functionality, UI, CI, GitHub repository, deploy a controlled fictional-data demo.
-2. Week 2: real retrieval-based AI assistant with citations, editorial CMS, validation and expanded automated tests.
-3. Week 3: accessibility checks, external uptime probes, broken-link checks, operational logs and hardened authentication. Deploy validated candidate.
-4. Week 4: final smoke testing, responsive and accessibility review, demo video, documentation and truthful résumé bullets.
+## Development roadmap
+
+### Pothole reporting
+
+As of December 26, 2026, the assistant suggests a department. Residents can change it or skip the assistant, describe the problem and receive a private tracking reference. They can include a location in the description. If confirmation is lost, submitting the unchanged form again on the same page returns the same reference. Administrators can change the assigned employee within a department.
+
+Use a fictional pothole at the intersection of Maple Street and Lake Road to test the following milestones in order. These are planned acceptance criteria.
+
+1. **Collect enough information to send a crew.** Let residents select Pothole under Roads and sidewalks. Ask for the issue location only when needed. Accept a street and cross street or a nearby landmark without requiring GPS, a home address or an account. Show the location to authorized staff. Continue to support older reports.
+2. **Make errors easy to fix.** Test on mobile, by keyboard and with a screen reader. Link plain-language errors to their fields, focus the first invalid field and announce failures and confirmations. Keep all entries after validation or network failures. Test disconnects before and after saving. An unchanged manual retry must yield one report and one reference. Evaluate privacy-safe recovery after a reload separately.
+3. **Correct a wrong department.** Submit a pothole to the wrong queue. An administrator must be able to correct the category and department, record the reason, previous and new values, actor and time, and clear an incompatible assignment. Reject unauthorized and stale edits. Verify the previous team loses access, the new team can update the case and the resident can track progress with the original reference.
+4. **Allow an optional photo.** Let residents preview, remove or skip a photo. Before enabling uploads, validate image content and size on the server, remove location metadata, limit access to authorized staff and test deletion and retention. A rejected image must leave the other fields intact. Retrying must never duplicate the report or image. Use synthetic images in the demo.
+
+### Release priorities
+
+- Prove the core reporting, correction and tracking flow works accessibly before expanding AI. Keep security, backups, deployment preparation and automated tests moving alongside it. The text-only flow must work independently of photo support.
+- Complete the pre-deployment checks below, then verify a controlled public demo with fictional data. Check mobile and desktop layouts, keyboard navigation and recovery from failures.
+- Continue with the editorial CMS, external uptime and broken-link checks, performance and accessibility monitoring, operational logs and document answers with verifiable citations. Repeat end-to-end checks and update demo documentation and video as milestones ship.
 
 ## Admin sign-in changes
 
