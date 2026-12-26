@@ -9,7 +9,7 @@ let queueSnapshot = null;
 function clearAdmin(message = '') {
     adminView++;
     clearTimeout(expiryTimer);
-    for (const id of ['#stats', '#admin-requests', '#activity', '#login-result', '#account-scope', '#page-status', '#queue-result']) {
+    for (const id of ['#stats', '#workload-table', '#admin-requests', '#activity', '#login-result', '#account-scope', '#page-status', '#queue-result']) {
         $(id).replaceChildren();
     }
     currentBefore = nextBefore = queueSnapshot = null;
@@ -82,14 +82,28 @@ function displayRequestErrors(errors) {
     $('#' + requestFields.find(field => errors[field])).focus();
     return true;
 }
+function selectedIssue() {
+    const service = services.find(s => s.id === $('#category').value);
+    return service?.issues.find(issue => issue.id === $('#issue-type').value);
+}
 function syncIssueFields() {
-    const roads = $('#category').value === 'roads';
-    const pothole = roads && $('#issue-type').value === 'pothole';
-    $('#issue-fields').classList.toggle('hidden', !roads);
-    $('#location-fields').classList.toggle('hidden', !pothole);
-    $('#issue-type').disabled = submitting || !roads;
-    $('#incident-location').disabled = submitting || !pothole;
-    $('#incident-location').required = pothole;
+    const category = $('#category').value;
+    const service = services.find(s => s.id === category);
+    const select = $('#issue-type');
+    if (select.dataset.department !== category) {
+        select.dataset.department = category;
+        select.replaceChildren(new Option('Other or unsure', ''));
+        for (const issue of service?.issues || []) select.add(new Option(issue.label, issue.id));
+        $('#incident-location').value = '';
+        clearRequestErrors();
+    }
+    const prompt = selectedIssue()?.location_prompt;
+    $('#issue-fields').classList.toggle('hidden', !service);
+    $('#location-fields').classList.toggle('hidden', !prompt);
+    $('#location-help').textContent = prompt ? prompt + ' Use fictional details only. Omit personal information.' : '';
+    select.disabled = submitting || !service;
+    $('#incident-location').disabled = submitting || !prompt;
+    $('#incident-location').required = Boolean(prompt);
 }
 for (const field of requestFields) {
     $('#' + field).addEventListener('input', () => {
@@ -107,11 +121,12 @@ $('#request-form').onsubmit = async e => {
     if (submitting) return;
     const category = $('#category').value;
     const description = $('#description').value.trim();
-    const issue_type = category === 'roads' ? $('#issue-type').value || null : null;
-    const incident_location = issue_type === 'pothole' ? $('#incident-location').value.trim() : null;
+    const issue = selectedIssue();
+    const issue_type = issue?.id || null;
+    const incident_location = issue?.location_prompt ? $('#incident-location').value.trim() : null;
     const errors = {};
     if (!services.some(s => s.id === category)) errors.category = 'Choose a service department.';
-    if (issue_type === 'pothole' && !incident_location) errors['incident-location'] = 'Enter an intersection or nearby landmark for the pothole.';
+    if (issue?.location_prompt && !incident_location) errors['incident-location'] = issue.location_prompt;
     if (incident_location && incident_location.length > 160) errors['incident-location'] = 'Use no more than 160 characters for the location.';
     if (description.length < 8 || description.length > 500) errors.description = 'Describe the issue in 8–500 characters, excluding surrounding spaces.';
     clearRequestErrors();
@@ -188,6 +203,62 @@ $('#clear-reference').onclick = () => {
 };
 $('#login-form').onsubmit=async e=>{e.preventDefault();try{await api('/admin/login','POST',{username:$('#username').value.trim(),password:$('#password').value});$('#password').value='';await loadAdmin()}catch(err){report('#login-result',err.message)}};
 function table(headers,rows){let t=node('table'),h=node('tr');headers.forEach(x=>h.append(node('th',x)));let thead=node('thead');thead.append(h);t.append(thead);let body=node('tbody');rows.forEach(row=>{let tr=node('tr');row.forEach(x=>{let td=node('td');td.append(x instanceof Node?x:document.createTextNode(String(x)));tr.append(td)});body.append(tr)});t.append(body);return t}
+function transferControls(r, mutate, controls) {
+    const details = node('details', undefined, 'transfer');
+    details.append(node('summary', 'Change department'));
+    const form = node('form');
+    const destination = node('select');
+    destination.required = true;
+    destination.add(new Option('Choose department', ''));
+    for (const service of services) {
+        if (service.id !== r.category) destination.add(new Option(service.name, service.id));
+    }
+    const targetLabel = node('label', 'Move to');
+    targetLabel.append(destination);
+    const reason = node('textarea');
+    reason.required = true;
+    reason.maxLength = 240;
+    reason.rows = 2;
+    const reasonLabel = node('label', 'Reason (admins only)');
+    reasonLabel.append(reason);
+    const submit = node('button', 'Move request', 'primary');
+    submit.type = 'submit';
+    form.append(targetLabel, reasonLabel, node('small', 'The current owner will be cleared. Status and tracking reference stay the same.'), submit);
+    controls.push(destination, reason, submit);
+    reason.oninput = () => reason.setCustomValidity('');
+    form.onsubmit = event => {
+        event.preventDefault();
+        if (!reason.value.trim()) {
+            reason.setCustomValidity('Enter a reason for this correction.');
+            reason.reportValidity();
+            return;
+        }
+        mutate('/department', {category:destination.value, reason:reason.value.trim()},
+               'Moved to ' + name(destination.value) + '. The request is now unassigned.');
+    };
+    const log = node('details', undefined, 'transfer');
+    const entries = node('div');
+    entries.setAttribute('role', 'status');
+    log.append(node('summary', 'Transfer history'), entries);
+    log.ontoggle = async () => {
+        if (!log.open) return;
+        const view = adminView;
+        entries.textContent = 'Loading…';
+        try {
+            const changes = await api('/admin/requests/' + encodeURIComponent(r.id) + '/department-history');
+            if (view !== adminView) return;
+            entries.textContent = changes.length ? '' : 'No transfers yet.';
+            for (const change of changes) {
+                entries.append(node('p', name(change.previous) + ' → ' + name(change.destination) +
+                    ' · ' + change.actor + ' · ' + new Date(change.changed_at).toLocaleString() + ' · ' + change.reason));
+            }
+        } catch (error) {
+            if (view === adminView) entries.textContent = error.message;
+        }
+    };
+    details.append(form);
+    return [details, log];
+}
 async function loadAdmin(before = null, history = [], snapshot = null) {
     const view = ++adminView;
     const identity = await api('/admin/session');
@@ -215,7 +286,14 @@ async function loadAdmin(before = null, history = [], snapshot = null) {
     $('#stats').replaceChildren();
     $('#activity').replaceChildren();
     $('#operations-metrics').classList.toggle('hidden', !isAdmin);
+    $('#workload').classList.toggle('hidden', !isAdmin);
+    $('#workload-table').replaceChildren();
     if (isAdmin) {
+        const byDepartment = new Map(m.workload.map(row => [row.category, row]));
+        $('#workload-table').append(table(['Department', 'Open', 'Unassigned'], services.map(service => {
+            const row = byDepartment.get(service.id);
+            return [service.name, row?.open_count ?? 0, row?.unassigned ?? 0];
+        })));
         for (const [label,value] of [['Health',h.status.toUpperCase()],['API requests',m.total],['Mean latency',m.avg_ms+' ms'],['Server errors',m.errors]]) {
             const stat = node('div',undefined,'stat');
             stat.append(node('small',label),node('strong',value));
@@ -227,10 +305,10 @@ async function loadAdmin(before = null, history = [], snapshot = null) {
         const owner = node('div');
         const canUpdate = isAdmin || r.assignee === identity.username;
         const controls = [];
-        async function mutate(suffix, data) {
+        async function mutate(suffix, data, success = 'Request updated.') {
             const currentView = adminView;
             controls.forEach(control => control.disabled = true);
-            let message = 'Request updated.';
+            let message = success;
             try {
                 await api('/admin/requests/'+encodeURIComponent(r.id)+suffix,'PATCH',
                           {...data, expected_revision:r.revision});
@@ -292,10 +370,14 @@ async function loadAdmin(before = null, history = [], snapshot = null) {
         s.onchange = () => mutate('',{status:s.value});
         const details = node('div');
         details.append(node('div', r.description));
-        if (r.issue_type === 'pothole') {
-            details.append(node('strong', 'Pothole'), node('div', 'Location: ' + r.incident_location));
+        if (r.issue_type) {
+            const issue = services.flatMap(service => service.issues).find(i => i.id === r.issue_type);
+            details.append(node('strong', 'Reported as ' + (issue?.label || r.issue_type)));
         }
-        return [name(r.category),details,owner,s];
+        if (r.incident_location) details.append(node('div', 'Location: ' + r.incident_location));
+        const department = node('div', name(r.category));
+        if (isAdmin) department.append(...transferControls(r, mutate, controls));
+        return [department,details,owner,s];
     })));
     $('#page-status').textContent = 'Page ' + (history.length + 1) + ' · ' + page.items.length + ' requests' + (page.items.length ? '' : ' · No requests on this page');
     $('#previous-page').disabled = history.length === 0;

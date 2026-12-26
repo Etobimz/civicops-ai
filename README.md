@@ -24,15 +24,13 @@ Open http://127.0.0.1:8000, then Administration to log in. Use fictional informa
 
 ## Development roadmap
 
-### Pothole reporting
+### Resident services and website operations
 
-As of December 26, 2026, the assistant suggests a department. Residents can change it or skip the assistant, describe the problem and receive a private tracking reference. They can include a location in the description. If confirmation is lost, submitting the unchanged form again on the same page returns the same reference. Administrators can change the assigned employee within a department.
+Use a mix of scenarios across all six departments. The first implementation of structured intake, administrative corrections and workload counts is described below.
 
-Use a fictional pothole at the intersection of Maple Street and Lake Road to test the following milestones in order. These are planned acceptance criteria.
-
-1. **Collect enough information to send a crew (implemented in code December 26; see tests below).** Let residents select Pothole under Roads and sidewalks. Ask for the issue location only when needed. Accept a street and cross street or a nearby landmark without requiring GPS, a home address or an account. Show the location to authorized staff. Continue to support older reports.
-2. **Make errors easy to fix.** Test on mobile, by keyboard and with a screen reader. Link plain-language errors to their fields, focus the first invalid field and announce failures and confirmations. Keep all entries after validation or network failures. Test disconnects before and after saving. An unchanged manual retry must yield one report and one reference. Evaluate privacy-safe recovery after a reload separately.
-3. **Correct a wrong department.** Submit a pothole to the wrong queue. An administrator must be able to correct the category and department, record the reason, previous and new values, actor and time, and clear an incompatible assignment. Reject unauthorized and stale edits. Verify the previous team loses access, the new team can update the case and the resident can track progress with the original reference.
+1. **Website publishing and monitoring.** Give editors a way to preview, publish, expire and roll back a fictional collection notice. Check the public page and its links, surface failures to administrators and verify repairs. Keep deployment preparation moving alongside this work.
+2. **Accessible recovery.** Test a missed collection, damaged playground and permit question on real phones, with a keyboard and with a screen reader. Check disconnection before and after saving. Keep entered data and return one reference for each unchanged retry. Evaluate privacy-safe recovery after a reload separately.
+3. **Service handoffs.** Verify that the receiving team can find transferred cases promptly even on a busy queue. Consider overdue work, reopening and useful resident updates without exposing internal history.
 4. **Allow an optional photo.** Let residents preview, remove or skip a photo. Before enabling uploads, validate image content and size on the server, remove location metadata, limit access to authorized staff and test deletion and retention. A rejected image must leave the other fields intact. Retrying must never duplicate the report or image. Use synthetic images in the demo.
 
 ### Release priorities
@@ -73,7 +71,17 @@ Every assignment and status change includes the revision from the queue. A SQLit
 
 The Roads form offers an explicit Pothole issue type and requires a fictional intersection or landmark for that selection only. Other reports still work without a location; no account, GPS or home address is requested. A separate details table preserves older records and the legacy submission fingerprint. Authorized staff see the issue and location in the queue; public tracking still returns only category, status, creation time and reference. The form uses linked errors, invalid-field state and first-error focus, keeps entries after failed responses, and includes the structured details in the retry fingerprint. The API regression tests cover invalid combinations, same-key retry, changed-location conflict, staff scope, legacy compatibility and the original reference through a staff status update.
 
-Try: choose Roads > Pothole, enter Maple Street at Lake Road, describe the fictional damage, and submit. Leave location blank first to see the field error. Claim the report as roads-clerk, update it, then track the same reference. Browser mobile/keyboard/screen-reader checks and real disconnected-browser retry tests remain open. Next: administrator department correction with private history and ownership reset, then optional photo safeguards; public deployment gates remain below.
+Try: choose Roads > Pothole, enter Maple Street at Lake Road, describe the fictional damage, and submit. Leave location blank first to see the field error. Claim the report as roads-clerk, update it, then track the same reference. See the follow-up checks below.
+
+## Six-department intake and routing corrections (December 26, 2026)
+
+- Each department offers two request types plus Other or unsure. The form and API use the same catalogue. A missed collection needs a fictional block or landmark, while schedule, permit and office questions skip location. Existing untyped submissions still work.
+- Administrators can expand **Change department** beside a case and enter a private reason. The move clears ownership and preserves the status, original reported details and tracking reference. The original issue label records what the resident selected. A stale edit is rejected. Only administrators can open **Transfer history** to see the departments, actor, time and reason.
+- **Open requests by department** counts all unresolved cases and those without an owner across the entire queue. Refresh requests to see new transfers. Access is checked on each server request. An already open staff page must refresh to reflect a move.
+
+Try a fictional blocked drain reported to Waste. Move it to Water, claim it there, change the status and check the original reference. The tracking page shows the new department and status without disclosing the reason or location.
+
+Verified with the API suite and headless Chrome. A 375-pixel viewport covered all six forms, keyboard error focus and a lost response after saving. Desktop checks covered workload counts, transfer, history, staff claim and tracking. Physical-device and screen-reader verification remain open.
 
 ## Before public deployment
 Add administrator-managed individual accounts, CSRF protection, broader rate limits, HTTPS, retention controls and persistent database storage. Test the full mobile browser flow and reload recovery. Test backup, restore and accessibility. Health metrics cover observed API calls. External uptime checks, a CMS, generative AI and public deployment are planned.
