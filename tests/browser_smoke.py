@@ -1,0 +1,179 @@
+"""Real Chromium smoke checks on a disposable fictional database.
+
+Run with: python -m pip install playwright; python -m playwright install chromium;
+python tests/browser_smoke.py
+"""
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from urllib.request import urlopen
+
+from playwright.sync_api import sync_playwright, expect
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def exercise(browser, url):
+    resident = browser.new_context(viewport={"width": 375, "height": 812},
+                                   is_mobile=True, has_touch=True)
+    page = resident.new_page()
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.goto(url)
+    expect(page.locator("#services .service")).to_have_count(6)
+    page.get_by_role("button", name="Submit a service request", exact=False).click()
+    page.locator("#category").select_option("waste")
+    page.locator("#issue-type").select_option("missed_pickup")
+    page.locator("#description").fill("Fictional missed recycling at Demo Library")
+    page.locator("#submit-request").focus()
+    page.keyboard.press("Enter")
+    expect(page.locator("#incident-location")).to_be_focused()
+    expect(page.locator("#incident-location")).to_have_attribute("aria-invalid", "true")
+    page.locator("#incident-location").fill("Demo Library block")
+
+    # The first attempt never reaches the server; the second saves but its
+    # response is lost; the unchanged third attempt must recover that receipt.
+    attempts, keys, saved = [], [], []
+    def interrupt(route):
+        if route.request.method != "POST":
+            route.continue_()
+            return
+        attempts.append(route.request.post_data_json)
+        keys.append(route.request.headers.get("idempotency-key"))
+        if len(attempts) == 1:
+            route.abort()
+        elif len(attempts) == 2:
+            response = route.fetch()
+            assert response.status == 201
+            saved.append(response.json()["id"])
+            route.abort()
+        else:
+            route.continue_()
+    page.route(re.compile(r"/api/requests$"), interrupt)
+    for _ in range(2):
+        page.locator("#submit-request").click()
+        expect(page.locator("#request-result")).to_contain_text("Your details are still here.")
+        expect(page.locator("#description")).to_have_value("Fictional missed recycling at Demo Library")
+        expect(page.locator("#incident-location")).to_have_value("Demo Library block")
+    page.locator("#submit-request").click()
+    expect(page.locator("#request-result")).to_contain_text("Keep your tracking reference private")
+    expect(page.locator("#reference")).to_have_value(saved[0])
+    assert len(attempts) == 3 and attempts[0] == attempts[1] == attempts[2]
+    assert keys[0] and len(set(keys)) == 1
+    page.get_by_role("button", name="Track this request").click()
+    page.get_by_role("button", name="Find request").click()
+    expect(page.locator("#track-result")).to_contain_text("Submitted")
+    # An independent staff browser sees exactly one case; a valid staff
+    # mutation uses the same browser-origin security checks as administrators.
+    staff = browser.new_context()
+    work = staff.new_page()
+    work.on("pageerror", lambda error: errors.append(str(error)))
+    work.goto(url)
+    work.locator("[data-view=admin]").click()
+    work.locator("#username").fill("waste-clerk")
+    work.locator("#password").fill("fictional-staff-test")
+    work.locator("#login-form button").click()
+    expect(work.locator("#account-scope")).to_contain_text("Service staff")
+    row = work.locator("#admin-requests tbody tr").filter(has_text="Fictional missed recycling at Demo Library")
+    expect(row).to_have_count(1)
+    expect(work.locator("#notice-admin")).to_be_hidden()
+    row.get_by_role("button", name="Claim request:", exact=False).click()
+    expect(row).to_contain_text("waste-clerk")
+    row.get_by_role("combobox", name="Update request status:", exact=False).select_option("In progress")
+    expect(work.locator("#queue-result")).to_contain_text("Request updated")
+    page.get_by_role("button", name="Find request").click()
+    expect(page.locator("#track-result")).to_contain_text("In progress")
+    page.locator("#clear-reference").click()
+    expect(page.locator("#reference")).to_have_value("")
+    expect(page.locator("#track-result")).to_be_empty()
+
+    # Admin publishes, corrects and restores a fictional notice.
+    work.locator("#logout").click()
+    work.locator("#username").fill("admin")
+    work.locator("#password").fill("fictional-admin-test")
+    work.locator("#login-form button").click()
+    editor = work.locator("#notice-editor")
+    expect(editor.get_by_role("button", name="Save draft and preview")).to_be_visible()
+    editor.get_by_label("Title", exact=True).fill("Fictional collection delay")
+    editor.get_by_label("Message", exact=True).fill("Collection resumes tomorrow.")
+    editor.get_by_role("button", name="Save draft and preview").click()
+    expect(editor.get_by_role("button", name="Publish saved draft")).to_be_enabled()
+    # A resident cannot see an unpublished draft.
+    page.reload()
+    expect(page.locator("#services .service")).to_have_count(6)
+    expect(page.locator("#public-notice")).to_be_hidden()
+    assert page.request.get(url + "/api/notice").json() is None
+    editor.get_by_role("button", name="Publish saved draft").click()
+    expect(editor.get_by_role("button", name="Withdraw notice")).to_be_visible()
+    page.reload()
+    expect(page.locator("#notice-content")).to_contain_text("Fictional collection delay")
+    editor.get_by_label("Title", exact=True).fill("Fictional schedule correction")
+    expect(editor.get_by_role("button", name="Publish saved draft")).to_be_disabled()
+    editor.get_by_role("button", name="Save draft and preview").click()
+    expect(editor.get_by_role("button", name="Publish saved draft")).to_be_enabled()
+    editor.get_by_role("button", name="Publish saved draft").click()
+    restore = editor.get_by_role("button", name="Restore Fictional collection delay")
+    expect(restore).to_be_visible()
+    page.reload()
+    expect(page.locator("#notice-content")).to_contain_text("Fictional schedule correction")
+    restore.click()
+    expect(editor.get_by_role("button", name="Restore Fictional schedule correction")).to_be_visible()
+    page.reload()
+    expect(page.locator("#notice-content")).to_contain_text("Fictional collection delay")
+    work.locator("#logout").click()
+    expect(editor).to_be_empty()
+    expect(work.locator("#dashboard")).to_be_hidden()
+    assert not errors, errors
+    staff.close()
+    resident.close()
+    print("Browser smoke passed: mobile validation, before/after-save loss, one receipt, staff claim and status, privacy clear, notice preview/publish/rollback, logout.")
+
+
+def main():
+    with tempfile.TemporaryDirectory() as directory:
+        env = dict(os.environ, CIVIC_DB=str(Path(directory) / "browser.db"),
+                   CIVIC_ADMIN_PASSWORD="fictional-admin-test",
+                   CIVIC_STAFF_ACCOUNTS=json.dumps({"waste-clerk":{"password":"fictional-staff-test","department":"waste"}}),
+                   CIVIC_SECURE_COOKIE="0", CIVIC_PUBLIC_ORIGIN="")
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        url = f"http://127.0.0.1:{port}"
+        server = subprocess.Popen([sys.executable, "-m", "uvicorn", "app:app", "--host", "127.0.0.1",
+                                   "--port", str(port)], cwd=ROOT, env=env)
+        try:
+            deadline = time.monotonic() + 30
+            while True:
+                if server.poll() is not None:
+                    raise RuntimeError("Demo server exited")
+                try:
+                    with urlopen(url + "/api/health", timeout=1) as response:
+                        if response.status == 200:
+                            break
+                except OSError:
+                    if time.monotonic() > deadline:
+                        raise RuntimeError("Demo server did not start")
+                    time.sleep(0.2)
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch()
+                try:
+                    exercise(browser, url)
+                finally:
+                    browser.close()
+        finally:
+            server.terminate()
+            try:
+                server.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                server.kill()
+                server.wait()
+
+
+if __name__ == "__main__":
+    main()
