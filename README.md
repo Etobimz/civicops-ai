@@ -96,3 +96,7 @@ Try: sign in as administrator, save "Fictional collection delay" with tomorrow's
 Admin mutations reject foreign or opaque Origin and cross-origin browser Fetch Metadata, including sibling subdomains. For HTTPS behind a reverse proxy, set `CIVIC_PUBLIC_ORIGIN=https://your-exact-demo-host` (no trailing slash) and `CIVIC_SECURE_COOKIE=1`. Non-browser clients with no Origin or Fetch Metadata still require normal authentication. This does not replace authentication, rate limits or XSS prevention.
 
 Remaining release work: verify the notice editor on mobile and with assistive technology; add real monitoring with repair verification; select a hosting plan with durable storage or clearly labeled disposable fictional data; test backup/restore and retention; verify public HTTPS and end-to-end resident/staff flow. No public deployment yet.
+
+### Automated browser release smoke (December 27, 2026)
+
+The Test CivicOps workflow also launches headless Chromium against a temporary local demo database. It tests a 375px missed collection form, keyboard validation and focus, network interruption before saving and after saving, recovery of the exact receipt, staff claim and update, clearing the reference, administrator preview/publish/restore and logout. Run locally with `pip install playwright`, `python -m playwright install chromium` and `python tests/browser_smoke.py`. This is an emulated mobile viewport, not a physical-device or screen-reader test.
