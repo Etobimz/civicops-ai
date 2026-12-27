@@ -427,3 +427,65 @@ class CivicTests(unittest.TestCase):
         workload = self.client.get("/api/admin/metrics").json()["workload"]
         self.assertCountEqual(workload, [{"category":"waste","open_count":52,"unassigned":51},
                                          {"category":"water","open_count":1,"unassigned":1}])
+
+
+    def test_notice_draft_publish_rollback_expiry_and_permissions(self):
+        # Isolate the singleton from any other notice tests.
+        with db() as con:
+            con.execute("DELETE FROM notice_publications")
+            con.execute("DELETE FROM notice_state")
+            con.execute("DELETE FROM notice_versions")
+        public = TestClient(app)
+        self.assertIsNone(public.get("/api/notice").json())
+        staff = TestClient(app)
+        self.assertEqual(staff.post("/api/admin/login",json={"username":"waste-clerk","password":"waste-test"}).status_code,200)
+        draft = {"title":"  Fictional collection delay  ","body":"Bins collected tomorrow.",
+                 "expires_at":int(time.time())+3600,"expected_revision":0}
+        self.assertEqual(public.post("/api/admin/notice/draft",json=draft).status_code,401)
+        self.assertEqual(staff.post("/api/admin/notice/draft",json=draft).status_code,403)
+        self.assertEqual(staff.get("/api/admin/notice").status_code,403)
+        self.sign_in(self.client)
+        admin = self.client
+        self.assertEqual(admin.post("/api/admin/notice/draft",json={**draft,"title":"  "}).status_code,422)
+        self.assertEqual(admin.post("/api/admin/notice/draft",json={**draft,"expires_at":1}).status_code,422)
+        self.assertEqual(admin.post("/api/admin/notice/draft",json=draft).status_code,200)
+        self.assertIsNone(public.get("/api/notice").json())
+        first = admin.get("/api/admin/notice").json()["draft"]["id"]
+        self.assertEqual(admin.post("/api/admin/notice/rollback",json={"expected_revision":1,"version_id":first}).status_code,400)
+        self.assertEqual(admin.post("/api/admin/notice/publish",json={"expected_revision":0,"version_id":first}).status_code,409)
+        self.assertEqual(admin.post("/api/admin/notice/publish",json={"expected_revision":1,"version_id":first}).status_code,200)
+        response = public.get("/api/notice")
+        self.assertEqual(response.headers["cache-control"],"no-store")
+        self.assertEqual(set(response.json()),{"title","body","expires_at"})
+        self.assertEqual(response.json()["title"],"Fictional collection delay")
+        self.assertEqual(admin.post("/api/admin/notice/draft",json={**draft,"expected_revision":2,"title":"Fictional correction"}).status_code,200)
+        self.assertEqual(public.get("/api/notice").json()["title"],"Fictional collection delay")
+        second = admin.get("/api/admin/notice").json()["draft"]["id"]
+        self.assertEqual(admin.post("/api/admin/notice/publish",json={"expected_revision":3,"version_id":second}).status_code,200)
+        self.assertEqual(public.get("/api/notice").json()["title"],"Fictional correction")
+        self.assertEqual(admin.post("/api/admin/notice/rollback",json={"expected_revision":4,"version_id":first}).status_code,200)
+        self.assertEqual(public.get("/api/notice").json()["title"],"Fictional collection delay")
+        self.assertEqual([row["action"] for row in admin.get("/api/admin/notice").json()["history"]],
+                         ["rollback","publish","publish"])
+        # Expiry enforced at read and at rollback; no scheduled job required.
+        with db() as con:
+            con.execute("UPDATE notice_versions SET expires_at=1 WHERE id=?", (first,))
+        self.assertIsNone(public.get("/api/notice").json())
+        self.assertEqual(admin.post("/api/admin/notice/withdraw",json={"expected_revision":5}).status_code,200)
+        self.assertEqual(admin.post("/api/admin/notice/rollback",json={"expected_revision":6,"version_id":first}).status_code,409)
+        self.assertIsNone(public.get("/api/notice").json())
+
+    def test_cross_origin_administrative_writes_rejected(self):
+        self.sign_in(self.client)
+        for headers in ({"Origin":"https://other.example"}, {"Origin":"null"},
+                        {"Sec-Fetch-Site":"same-site"}, {"Sec-Fetch-Site":"cross-site"}):
+            self.assertEqual(self.client.post("/api/admin/logout",headers=headers).status_code,403)
+            self.assertEqual(self.client.get("/api/admin/session").status_code,200)
+            self.assertEqual(self.client.post("/api/admin/notice/draft",headers=headers,json={
+                "title":"Blocked", "body":"Not allowed", "expires_at":int(time.time())+600,
+                "expected_revision":0}).status_code,403)
+        with patch.dict(os.environ,{"CIVIC_PUBLIC_ORIGIN":"https://demo.example"}):
+            self.assertEqual(self.client.post("/api/admin/logout",headers={"Origin":"http://testserver"}).status_code,403)
+            self.assertEqual(self.client.post("/api/admin/logout",headers={
+                "Origin":"https://demo.example","Sec-Fetch-Site":"same-origin"}).status_code,200)
+        self.assertEqual(self.client.get("/api/admin/session").status_code,401)

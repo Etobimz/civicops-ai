@@ -9,7 +9,7 @@ let queueSnapshot = null;
 function clearAdmin(message = '') {
     adminView++;
     clearTimeout(expiryTimer);
-    for (const id of ['#stats', '#workload-table', '#admin-requests', '#activity', '#login-result', '#account-scope', '#page-status', '#queue-result']) {
+    for (const id of ['#stats', '#workload-table', '#admin-requests', '#activity', '#login-result', '#account-scope', '#page-status', '#queue-result', '#notice-editor', '#notice-result']) {
         $(id).replaceChildren();
     }
     currentBefore = nextBefore = queueSnapshot = null;
@@ -45,7 +45,7 @@ async function api(path, method = 'GET', data, headers = {}) {
     return result;
 }
 function report(id,message){let el=$(id);el.replaceChildren(node('div',message,'result'))}
-function show(id){document.querySelectorAll('.view').forEach(v=>v.classList.toggle('hidden',v.id!==id));window.scrollTo(0,0);if(id==='submit')syncIssueFields();if(id==='admin')loadAdmin().catch(()=>{})}
+function show(id){document.querySelectorAll('.view').forEach(v=>v.classList.toggle('hidden',v.id!==id));window.scrollTo(0,0);if(id==='home')loadPublicNotice();if(id==='submit')syncIssueFields();if(id==='admin')loadAdmin().catch(()=>{})}
 document.querySelectorAll('[data-view]').forEach(b=>b.addEventListener('click',e=>{e.preventDefault();show(b.dataset.view)}));
 let services=[];const icons={roads:'↗',waste:'♻',parks:'♧',water:'≈',permits:'▤',general:'?'};const name=id=>services.find(s=>s.id===id)?.name||id;
 async function init(){services=await api('/services');services.forEach(s=>{let b=node('button',undefined,'service');b.append(node('span',icons[s.id]),node('strong',s.name),node('small',s.description),node('b','Request service →'));b.addEventListener('click',()=>{$('#category').value=s.id;show('submit')});$('#services').append(b);let o=node('option',s.name);o.value=s.id;$('#category').append(o)})}
@@ -287,6 +287,9 @@ async function loadAdmin(before = null, history = [], snapshot = null) {
     $('#activity').replaceChildren();
     $('#operations-metrics').classList.toggle('hidden', !isAdmin);
     $('#workload').classList.toggle('hidden', !isAdmin);
+    $('#notice-admin').classList.toggle('hidden', !isAdmin);
+    $('#notice-editor').replaceChildren();
+    if (isAdmin) loadNoticeEditor(view);
     $('#workload-table').replaceChildren();
     if (isAdmin) {
         const byDepartment = new Map(m.workload.map(row => [row.category, row]));
@@ -399,4 +402,116 @@ $('#logout').onclick = async () => {
         alert('Sign out failed. Please try again.');
     }
 };
+let publicNoticeRequest = 0;
+let publicNoticeTimer;
+async function loadPublicNotice() {
+    const current = ++publicNoticeRequest;
+    clearTimeout(publicNoticeTimer);
+    const panel = $('#public-notice');
+    const content = $('#notice-content');
+    try {
+        const notice = await api('/notice');
+        if (current !== publicNoticeRequest) return;
+        content.replaceChildren();
+        panel.classList.toggle('hidden', !notice);
+        if (notice) {
+            content.append(node('h3', notice.title), node('p', notice.body),
+                node('small', 'Expires: ' + new Date(notice.expires_at * 1000).toLocaleString()));
+            publicNoticeTimer = setTimeout(loadPublicNotice, Math.max(1, Math.min(60000, notice.expires_at * 1000 - Date.now())));
+        } else publicNoticeTimer = setTimeout(loadPublicNotice, 60000);
+    } catch (error) {
+        if (current !== publicNoticeRequest) return;
+        content.replaceChildren();
+        panel.classList.add('hidden');
+        publicNoticeTimer = setTimeout(loadPublicNotice, 60000);
+    }
+}
+function localDate(timestamp) {
+    const date = new Date(timestamp * 1000);
+    return new Date(date.getTime() - date.getTimezoneOffset()*60000).toISOString().slice(0,16);
+}
+async function loadNoticeEditor(view) {
+    const editor = $('#notice-editor');
+    try {
+        const state = await api('/admin/notice');
+        if (view !== adminView) return;
+        const form = node('form', undefined, 'form');
+        const title = node('input'); title.required = true; title.maxLength = 120;
+        const body = node('textarea'); body.required = true; body.maxLength = 1200; body.rows = 4;
+        const expiry = node('input'); expiry.type = 'datetime-local'; expiry.required = true;
+        title.value = state.draft?.title || '';
+        body.value = state.draft?.body || '';
+        expiry.value = localDate(state.draft?.expires_at || (Date.now()/1000 + 86400));
+        function field(label, control) { const item=node('label',label); item.append(control); return item; }
+        const save = node('button','Save draft and preview','primary');
+        const preview = node('div', undefined, 'panel');
+        const controls = [title, body, expiry, save];
+        let busy = false;
+        async function change(action, payload) {
+            if (busy || view !== adminView) return;
+            busy = true;
+            controls.forEach(c => c.disabled = true);
+            try {
+                await api('/admin/notice/'+action, 'POST', {...payload, expected_revision:state.revision});
+                if (view !== adminView) return;
+                report('#notice-result', action === 'draft' ? 'Draft saved. Preview before publishing.' : 'Website notice updated.');
+                await loadNoticeEditor(view);
+                loadPublicNotice();
+            } catch (error) {
+                if (view !== adminView) return;
+                report('#notice-result', error.message);
+                controls.forEach(c=>c.disabled=false);
+                busy=false;
+                syncPublish();
+            }
+        }
+        function actionButton(label, action, version) {
+            const button=node('button',label,'secondary'); button.type='button';
+            controls.push(button); button.onclick=()=>change(action,{version_id:version}); return button;
+        }
+        const publish = state.draft ? actionButton('Publish saved draft','publish',state.draft.id) : null;
+        function syncPublish() {
+            if (!publish) return;
+            publish.disabled = busy || title.value !== state.draft.title ||
+                body.value !== state.draft.body || expiry.value !== localDate(state.draft.expires_at) ||
+                state.draft.id === state.live?.id || state.draft.expires_at*1000 <= Date.now();
+        }
+        for (const input of [title,body,expiry]) input.addEventListener('input',syncPublish);
+        form.onsubmit = event => {
+            event.preventDefault();
+            const seconds = Math.floor(new Date(expiry.value).getTime()/1000);
+            if (!title.value.trim() || !body.value.trim() || !Number.isFinite(seconds)) {
+                report('#notice-result','Enter a title, message and valid expiry.'); return;
+            }
+            change('draft',{title:title.value,body:body.value,expires_at:seconds});
+        };
+        form.append(field('Title',title),field('Message',body),field('Expiry (local time)',expiry),save);
+        preview.append(node('h3','Saved draft preview'));
+        if (state.draft) preview.append(node('strong',state.draft.title),node('p',state.draft.body),
+            node('small','Expires: '+new Date(state.draft.expires_at*1000).toLocaleString()),publish);
+        else preview.append(node('p','No draft saved.'));
+        const live = node('div', undefined, 'panel');
+        live.append(node('h3','Published notice'));
+        if (state.live) live.append(node('strong',state.live.title),
+            node('p',state.live.expires_at*1000 > Date.now() ? state.live.body : 'Expired; hidden from residents.'),
+            actionButton('Withdraw notice','withdraw',null));
+        else live.append(node('p','No published notice.'));
+        const history=node('div'); history.append(node('h3','Publication history'));
+        for (const entry of state.history) {
+            const line=node('div');
+            line.append(node('p',entry.action+' · '+(entry.title||'No notice')+' · '+new Date(entry.created).toLocaleString()));
+            if (entry.version_id && entry.version_id !== state.live?.id && entry.expires_at*1000 > Date.now()) {
+                line.append(node('p',entry.body),actionButton('Restore '+entry.title,'rollback',entry.version_id));
+            }
+            history.append(line);
+        }
+        const refresh=node('button','Refresh notice editor','secondary'); refresh.type='button';
+        refresh.onclick=()=>loadNoticeEditor(view);
+        editor.replaceChildren(form,preview,live,history,refresh);
+        syncPublish();
+    } catch (error) {
+        if (view === adminView) report('#notice-result',error.message);
+    }
+}
 init().catch(e => report('#assistant-result', e.message));
+loadPublicNotice();

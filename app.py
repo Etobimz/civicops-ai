@@ -110,6 +110,16 @@ def db():
         con.execute("CREATE TABLE IF NOT EXISTS metrics (id INTEGER PRIMARY KEY, path TEXT, status INTEGER, ms REAL, created TEXT)")
         con.execute("CREATE TABLE IF NOT EXISTS account_sessions (token_hash BLOB PRIMARY KEY, username TEXT NOT NULL, binding BLOB NOT NULL, expires INTEGER NOT NULL)")
         con.execute("CREATE TABLE IF NOT EXISTS login_limits (client BLOB PRIMARY KEY, failures INTEGER NOT NULL, until INTEGER NOT NULL)")
+        con.execute("""CREATE TABLE IF NOT EXISTS notice_versions (
+            id INTEGER PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL,
+            expires_at INTEGER NOT NULL, actor TEXT NOT NULL, created TEXT NOT NULL)""")
+        con.execute("""CREATE TABLE IF NOT EXISTS notice_state (
+            singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+            draft_id INTEGER REFERENCES notice_versions(id),
+            live_id INTEGER REFERENCES notice_versions(id), revision INTEGER NOT NULL)""")
+        con.execute("""CREATE TABLE IF NOT EXISTS notice_publications (
+            revision INTEGER PRIMARY KEY, version_id INTEGER REFERENCES notice_versions(id),
+            action TEXT NOT NULL, actor TEXT NOT NULL, created TEXT NOT NULL)""")
         yield con
         con.commit()
     finally: con.close()
@@ -142,6 +152,17 @@ def authorized(req, admin_only=False):
 @app.middleware("http")
 async def measure(request:Request, call_next):
     start=time.monotonic()
+    # Browser writes to the cookie-authenticated administration API must originate
+    # from this exact site (not merely a sibling subdomain). Non-browser clients
+    # without browser provenance headers still need normal authentication.
+    if request.url.path.startswith("/api/admin/") and request.method not in ("GET", "HEAD", "OPTIONS"):
+        expected = os.getenv("CIVIC_PUBLIC_ORIGIN") or f"{request.url.scheme}://{request.url.netloc}"
+        origin = request.headers.get("origin")
+        site = request.headers.get("sec-fetch-site")
+        if (origin is not None and origin != expected) or (site is not None and site not in ("same-origin", "none")):
+            from fastapi.responses import JSONResponse
+            return JSONResponse({"detail": "Cross-origin administrative write rejected."}, status_code=403,
+                                headers={"Cache-Control": "no-store"})
     response=await call_next(request)
     if request.url.path.startswith("/api/admin/"):
         response.headers["Cache-Control"] = "no-store"
@@ -461,3 +482,107 @@ def metrics(request:Request):
             FROM requests LEFT JOIN request_workflow w ON requests.id=w.request_id
             WHERE status != 'Resolved' GROUP BY category""")]
     return {**summary,"workload":workload,"recent":recent,"request_counts":counts,"uptime_seconds":int(time.monotonic()-BOOT_TIME)}
+
+
+# A single prominent homepage notice, with immutable drafts and publication history.
+# Only administrators can edit it; all published content is explicitly fictional.
+def notice_state(con):
+    row = con.execute("SELECT draft_id, live_id, revision FROM notice_state WHERE singleton=1").fetchone()
+    return dict(row) if row else {"draft_id": None, "live_id": None, "revision": 0}
+
+def notice_version(con, version_id):
+    row = con.execute("SELECT * FROM notice_versions WHERE id=?", (version_id,)).fetchone()
+    return dict(row) if row else None
+
+def check_notice_revision(state, expected_revision):
+    if state["revision"] != expected_revision:
+        raise HTTPException(409, "The notice changed. Refresh before editing.")
+
+def save_notice_state(con, draft, live, revision):
+    con.execute("""INSERT INTO notice_state VALUES (1,?,?,?)
+                   ON CONFLICT(singleton) DO UPDATE SET draft_id=excluded.draft_id,
+                   live_id=excluded.live_id, revision=excluded.revision""",
+                (draft, live, revision))
+
+@app.get("/api/notice")
+def public_notice(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    with db() as con:
+        version = notice_version(con, notice_state(con)["live_id"])
+    if not version or version["expires_at"] <= time.time():
+        return None
+    return {key: version[key] for key in ("title", "body", "expires_at")}
+
+@app.get("/api/admin/notice")
+def admin_notice(request: Request):
+    authorized(request, admin_only=True)
+    with db() as con:
+        state = notice_state(con)
+        history = [dict(row) for row in con.execute("""
+            SELECT p.revision, p.action, p.actor, p.created, p.version_id,
+                   v.title, v.body, v.expires_at
+            FROM notice_publications p LEFT JOIN notice_versions v ON v.id=p.version_id
+            ORDER BY p.revision DESC LIMIT 20""")]
+        return {"revision": state["revision"], "draft": notice_version(con,state["draft_id"]),
+                "live": notice_version(con,state["live_id"]), "history": history}
+
+class NoticeDraft(BaseModel):
+    expected_revision: int = Field(ge=0)
+    title: str = Field(max_length=120)
+    body: str = Field(max_length=1200)
+    expires_at: int
+
+@app.post("/api/admin/notice/draft")
+def draft_notice(data: NoticeDraft, request: Request):
+    identity = authorized(request, admin_only=True)
+    title, body = data.title.strip(), data.body.strip()
+    if not title or not body:
+        raise HTTPException(422, "Enter a notice title and message.")
+    if not time.time() < data.expires_at <= time.time() + 90*86400:
+        raise HTTPException(422, "Choose an expiry within the next 90 days.")
+    with db() as con:
+        con.execute("BEGIN IMMEDIATE")
+        state = notice_state(con)
+        check_notice_revision(state,data.expected_revision)
+        draft = con.execute("INSERT INTO notice_versions(title,body,expires_at,actor,created) VALUES (?,?,?,?,?)",
+                            (title,body,data.expires_at,identity["username"],now())).lastrowid
+        save_notice_state(con,draft,state["live_id"],state["revision"]+1)
+    return {"ok":True}
+
+class NoticeAction(BaseModel):
+    expected_revision: int = Field(ge=0)
+    version_id: int | None = Field(default=None, ge=1)
+
+@app.post("/api/admin/notice/{action}")
+def publish_notice(action: str, data: NoticeAction, request: Request):
+    identity = authorized(request, admin_only=True)
+    if action not in ("publish", "rollback", "withdraw"):
+        raise HTTPException(404,"Unknown notice action.")
+    with db() as con:
+        con.execute("BEGIN IMMEDIATE")
+        state = notice_state(con)
+        check_notice_revision(state,data.expected_revision)
+        if action == "withdraw":
+            if state["live_id"] is None:
+                raise HTTPException(409,"There is no published notice.")
+            version_id = None
+        elif action == "publish":
+            version_id = state["draft_id"]
+            if version_id is None or version_id != data.version_id:
+                raise HTTPException(409,"Save and preview the current draft first.")
+        else:
+            version_id = data.version_id
+            if not con.execute("SELECT 1 FROM notice_publications WHERE version_id=? AND action IN ('publish','rollback')",
+                               (version_id,)).fetchone():
+                raise HTTPException(400,"Choose a previously published version.")
+        if version_id is not None:
+            version = notice_version(con,version_id)
+            if version["expires_at"] <= time.time():
+                raise HTTPException(409,"This version expired. Save a new draft with a future expiry.")
+            if version_id == state["live_id"]:
+                raise HTTPException(409,"This version is already published.")
+        revision = state["revision"]+1
+        save_notice_state(con,state["draft_id"],version_id,revision)
+        con.execute("INSERT INTO notice_publications VALUES (?,?,?,?,?)",
+                    (revision,version_id,action,identity["username"],now()))
+    return {"ok":True,"revision":revision}

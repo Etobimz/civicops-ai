@@ -28,7 +28,7 @@ Open http://127.0.0.1:8000, then Administration to log in. Use fictional informa
 
 Use a mix of scenarios across all six departments. The first implementation of structured intake, administrative corrections and workload counts is described below.
 
-1. **Website publishing and monitoring.** Give editors a way to preview, publish, expire and roll back a fictional collection notice. Check the public page and its links, surface failures to administrators and verify repairs. Keep deployment preparation moving alongside this work.
+1. **Website monitoring.** The notice editor now supports preview, publish, expiry and rollback for one homepage announcement. Next: real link and uptime checks with failure and repair verification. Keep deployment preparation moving alongside this work.
 2. **Accessible recovery.** Test a missed collection, damaged playground and permit question on real phones, with a keyboard and with a screen reader. Check disconnection before and after saving. Keep entered data and return one reference for each unchanged retry. Evaluate privacy-safe recovery after a reload separately.
 3. **Service handoffs.** Verify that the receiving team can find transferred cases promptly even on a busy queue. Consider overdue work, reopening and useful resident updates without exposing internal history.
 4. **Allow an optional photo.** Let residents preview, remove or skip a photo. Before enabling uploads, validate image content and size on the server, remove location metadata, limit access to authorized staff and test deletion and retention. A rejected image must leave the other fields intact. Retrying must never duplicate the report or image. Use synthetic images in the demo.
@@ -84,4 +84,15 @@ Try a fictional blocked drain reported to Waste. Move it to Water, claim it ther
 Verified with the API suite and headless Chrome. A 375-pixel viewport covered all six forms, keyboard error focus and a lost response after saving. Desktop checks covered workload counts, transfer, history, staff claim and tracking. Physical-device and screen-reader verification remain open.
 
 ## Before public deployment
-Add administrator-managed individual accounts, CSRF protection, broader rate limits, HTTPS, retention controls and persistent database storage. Test the full mobile browser flow and reload recovery. Test backup, restore and accessibility. Health metrics cover observed API calls. External uptime checks, a CMS, generative AI and public deployment are planned.
+Add administrator-managed individual accounts, broader rate limits, HTTPS, retention controls and persistent database storage. Browser administration writes now check exact origin and Fetch Metadata; keep strict cookies and configure the public origin for HTTPS proxies. Test the full mobile browser flow and reload recovery. Test backup, restore and accessibility. Health metrics cover observed API calls. External uptime checks, a CMS, generative AI and public deployment are planned.
+
+
+## Website notices and browser write protection (December 27, 2026)
+
+The administrator can save and preview a fictional homepage notice without exposing the draft. Publishing makes that immutable version visible, with a required expiry within 90 days. The public endpoint omits staff and history fields. The editor can withdraw the notice or restore a previously published, unexpired version; revision checks prevent competing edits. The latest 20 publication actions appear in the editor. A single announcement slot is intentional; scheduling multiple notices and a separate editor role remain future work. The homepage polls for changes once per minute, and checks expiry against the server. Plain text is rendered as text, never HTML.
+
+Try: sign in as administrator, save "Fictional collection delay" with tomorrow's expiry, check the preview, publish, then return to Services. Save and publish a correction; restore the first version or withdraw it. Staff cannot edit notices. No scheduled expiry job is required.
+
+Admin mutations reject foreign or opaque Origin and cross-origin browser Fetch Metadata, including sibling subdomains. For HTTPS behind a reverse proxy, set `CIVIC_PUBLIC_ORIGIN=https://your-exact-demo-host` (no trailing slash) and `CIVIC_SECURE_COOKIE=1`. Non-browser clients with no Origin or Fetch Metadata still require normal authentication. This does not replace authentication, rate limits or XSS prevention.
+
+Remaining release work: verify the notice editor on mobile and with assistive technology; add real monitoring with repair verification; select a hosting plan with durable storage or clearly labeled disposable fictional data; test backup/restore and retention; verify public HTTPS and end-to-end resident/staff flow. No public deployment yet.
