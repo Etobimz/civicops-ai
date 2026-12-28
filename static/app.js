@@ -9,7 +9,7 @@ let queueSnapshot = null;
 function clearAdmin(message = '') {
     adminView++;
     clearTimeout(expiryTimer);
-    for (const id of ['#stats', '#workload-table', '#admin-requests', '#activity', '#login-result', '#account-scope', '#page-status', '#queue-result', '#notice-editor', '#notice-result']) {
+    for (const id of ['#stats', '#workload-table', '#admin-requests', '#activity', '#login-result', '#account-scope', '#page-status', '#queue-result', '#notice-editor', '#notice-result', '#site-checks-content']) {
         $(id).replaceChildren();
     }
     currentBefore = nextBefore = queueSnapshot = null;
@@ -286,12 +286,23 @@ async function loadAdmin(before = null, history = [], snapshot = null) {
     $('#stats').replaceChildren();
     $('#activity').replaceChildren();
     $('#operations-metrics').classList.toggle('hidden', !isAdmin);
+    $('#site-checks').classList.toggle('hidden', !isAdmin);
+    $('#site-checks-content').replaceChildren();
     $('#workload').classList.toggle('hidden', !isAdmin);
     $('#notice-admin').classList.toggle('hidden', !isAdmin);
     $('#notice-editor').replaceChildren();
     if (isAdmin) loadNoticeEditor(view);
     $('#workload-table').replaceChildren();
     if (isAdmin) {
+        const checks = m.site_checks;
+        const checkPanel = $('#site-checks-content');
+        if (!checks) checkPanel.append(node('p','No HTTP checks recorded. See the operator command in the README.'));
+        else {
+            checkPanel.append(node('p','Last scan: '+new Date(checks.checked_at).toLocaleString()+' · '+checks.origin));
+            checkPanel.append(table(['Public path','HTTP','Latency','Outcome'],checks.results.map(row=>[
+                row.path, row.status ?? '—', row.elapsed_ms+' ms', row.repaired ? 'Repaired on latest check' : row.outcome.replaceAll('_',' ')
+            ])));
+        }
         const byDepartment = new Map(m.workload.map(row => [row.category, row]));
         $('#workload-table').append(table(['Department', 'Open', 'Unassigned'], services.map(service => {
             const row = byDepartment.get(service.id);

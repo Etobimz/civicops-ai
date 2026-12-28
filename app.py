@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import make_pipeline
+from site_probe import recent_checks
 
 ROOT = Path(__file__).parent
 DB = os.getenv("CIVIC_DB", str(ROOT / "civic.db"))
@@ -481,7 +482,8 @@ def metrics(request:Request):
                    SUM(CASE WHEN w.assignee IS NULL THEN 1 ELSE 0 END) AS unassigned
             FROM requests LEFT JOIN request_workflow w ON requests.id=w.request_id
             WHERE status != 'Resolved' GROUP BY category""")]
-    return {**summary,"workload":workload,"recent":recent,"request_counts":counts,"uptime_seconds":int(time.monotonic()-BOOT_TIME)}
+        checks = recent_checks(con)
+    return {**summary,"site_checks":checks,"workload":workload,"recent":recent,"request_counts":counts,"uptime_seconds":int(time.monotonic()-BOOT_TIME)}
 
 
 # A single prominent homepage notice, with immutable drafts and publication history.
