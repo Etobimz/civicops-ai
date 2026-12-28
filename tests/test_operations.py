@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
-from app import app
+from app import app, validate_demo_config
 from site_probe import scan, recent_checks, validate_origin
 from db_tools import copy_database
 
@@ -99,3 +99,37 @@ class OperationsTests(unittest.TestCase):
                 rows = resident.get("/api/admin/requests").json()["items"]
                 self.assertEqual(rows[0]["incident_location"], "Demo Park")
             self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+
+    def test_disposable_demo_capacity_and_receipt(self):
+        with tempfile.TemporaryDirectory() as folder:
+            database = str(Path(folder) / "demo.db")
+            with patch("app.DB", database), patch("app.DISPOSABLE_DEMO", True), \
+                 patch("app.DEMO_REQUEST_LIMIT", 1), patch("app.DEMO_METRIC_LIMIT", 3):
+                resident = TestClient(app)
+                payload = {"category":"permits","description":"Fictional zoning question"}
+                headers = {"Idempotency-Key":"demo-capacity-test-key-123456"}
+                first = resident.post("/api/requests", json=payload, headers=headers)
+                self.assertEqual(first.status_code, 201)
+                blocked = resident.post("/api/requests", json=payload)
+                self.assertEqual(blocked.status_code, 503)
+                again = resident.post("/api/requests", json=payload, headers=headers)
+                self.assertEqual(again.json(), first.json())
+                tracked = resident.get("/api/requests/"+first.json()["id"])
+                self.assertEqual(tracked.status_code, 200)
+                self.assertEqual(tracked.headers["Referrer-Policy"], "no-referrer")
+                for _ in range(6):
+                    resident.get("/api/services")
+                with sqlite3.connect(database) as con:
+                    self.assertEqual(con.execute("SELECT COUNT(*) FROM requests").fetchone()[0], 1)
+                    self.assertEqual(con.execute("SELECT COUNT(*) FROM metrics").fetchone()[0], 3)
+
+    def test_disposable_demo_rejects_insecure_configuration(self):
+        accounts = {"admin":{"role":"admin","password":"fictional-strong-admin"},
+                    "staff":{"role":"staff","password":"fictional-strong-staff"}}
+        validate_demo_config(accounts, "https://example.test", "1")
+        for origin, secure in (("http://example.test","1"), ("https://example.test/","1"),
+                               ("https://example.test","0"), (None,"1")):
+            with self.assertRaises(ValueError):
+                validate_demo_config(accounts, origin, secure)
+        with self.assertRaises(ValueError):
+            validate_demo_config({"admin":accounts["admin"]}, "https://example.test", "1")

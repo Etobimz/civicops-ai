@@ -308,7 +308,7 @@ async function loadAdmin(before = null, history = [], snapshot = null) {
             const row = byDepartment.get(service.id);
             return [service.name, row?.open_count ?? 0, row?.unassigned ?? 0];
         })));
-        for (const [label,value] of [['Health',h.status.toUpperCase()],['API requests',m.total],['Mean latency',m.avg_ms+' ms'],['Server errors',m.errors]]) {
+        for (const [label,value] of [['Health',h.status.toUpperCase()],[m.disposable_demo ? 'Retained API calls' : 'API requests',m.total],['Mean latency',m.avg_ms+' ms'],['Server errors',m.errors]]) {
             const stat = node('div',undefined,'stat');
             stat.append(node('small',label),node('strong',value));
             $('#stats').append(stat);

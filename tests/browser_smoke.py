@@ -83,6 +83,7 @@ def exercise(browser, url):
     row = work.locator("#admin-requests tbody tr").filter(has_text="Fictional missed recycling at Demo Library")
     expect(row).to_have_count(1)
     expect(work.locator("#notice-admin")).to_be_hidden()
+    expect(work.locator("#site-checks")).to_be_hidden()
     row.get_by_role("button", name="Claim request:", exact=False).click()
     expect(row).to_contain_text("waste-clerk")
     row.get_by_role("combobox", name="Update request status:", exact=False).select_option("In progress")
@@ -98,6 +99,9 @@ def exercise(browser, url):
     work.locator("#username").fill("admin")
     work.locator("#password").fill("fictional-admin-test")
     work.locator("#login-form button").click()
+    checks = work.locator("#site-checks-content")
+    expect(checks.locator("tbody tr")).to_have_count(6)
+    expect(checks.locator("tbody tr").filter(has=work.get_by_role("cell", name="ok", exact=True))).to_have_count(6)
     editor = work.locator("#notice-editor")
     expect(editor.get_by_role("button", name="Save draft and preview")).to_be_visible()
     editor.get_by_label("Title", exact=True).fill("Fictional collection delay")
@@ -128,6 +132,7 @@ def exercise(browser, url):
     expect(page.locator("#notice-content")).to_contain_text("Fictional collection delay")
     work.locator("#logout").click()
     expect(editor).to_be_empty()
+    expect(checks).to_be_empty()
     expect(work.locator("#dashboard")).to_be_hidden()
     assert not errors, errors
     staff.close()
@@ -160,6 +165,9 @@ def main():
                     if time.monotonic() > deadline:
                         raise RuntimeError("Demo server did not start")
                     time.sleep(0.2)
+            # Check the actual running app, not only the HTTP test fixture.
+            subprocess.run([sys.executable, "site_probe.py", "--origin", url, "--db", env["CIVIC_DB"]],
+                           cwd=ROOT, check=True)
             with sync_playwright() as playwright:
                 browser = playwright.chromium.launch()
                 try:

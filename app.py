@@ -10,11 +10,14 @@ from pydantic import BaseModel, Field
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import make_pipeline
-from site_probe import recent_checks
+from site_probe import recent_checks, validate_origin
 
 ROOT = Path(__file__).parent
 DB = os.getenv("CIVIC_DB", str(ROOT / "civic.db"))
 ADMIN_PASSWORD = os.getenv("CIVIC_ADMIN_PASSWORD", "")
+DISPOSABLE_DEMO = os.getenv("CIVIC_DISPOSABLE_DEMO") == "1"
+DEMO_REQUEST_LIMIT = 500
+DEMO_METRIC_LIMIT = 5000
 SESSION_SECONDS = 3600
 LOGIN_WINDOW = 300
 MAX_FAILURES = 5
@@ -75,7 +78,26 @@ def load_accounts():
                               "department": config["department"]}
     return accounts
 
+def configured_origin():
+    return os.getenv("CIVIC_PUBLIC_ORIGIN") or (os.getenv("RENDER_EXTERNAL_URL") if DISPOSABLE_DEMO else None)
+
+
+def validate_demo_config(accounts, origin, secure_cookie):
+    # Fail closed rather than publish an insecure browser administration flow.
+    if not origin or not origin.startswith("https://") or validate_origin(origin) != origin:
+        raise ValueError("Disposable demo requires an exact HTTPS public origin.")
+    if secure_cookie != "1":
+        raise ValueError("Disposable demo requires secure session cookies.")
+    passwords = [account["password"] for account in accounts.values()]
+    if ("admin" not in accounts or not any(account["role"] == "staff" for account in accounts.values())
+            or any(len(password) < 16 for password in passwords)
+            or len(set(passwords)) != len(passwords)):
+        raise ValueError("Configure distinct passwords of at least 16 characters for administrator and staff.")
+
+
 ACCOUNTS = load_accounts()
+if DISPOSABLE_DEMO:
+    validate_demo_config(ACCOUNTS, configured_origin(), os.getenv("CIVIC_SECURE_COOKIE"))
 EXAMPLES = {
     "roads": ["pothole in the road", "broken street light", "sidewalk ice snow", "traffic signal not working", "cracked pavement", "street needs plowing"],
     "waste": ["garbage was not collected", "missed recycling pickup", "broken waste bin", "trash collection schedule", "compost cart missing", "rubbish on curb"],
@@ -157,7 +179,7 @@ async def measure(request:Request, call_next):
     # from this exact site (not merely a sibling subdomain). Non-browser clients
     # without browser provenance headers still need normal authentication.
     if request.url.path.startswith("/api/admin/") and request.method not in ("GET", "HEAD", "OPTIONS"):
-        expected = os.getenv("CIVIC_PUBLIC_ORIGIN") or f"{request.url.scheme}://{request.url.netloc}"
+        expected = configured_origin() or f"{request.url.scheme}://{request.url.netloc}"
         origin = request.headers.get("origin")
         site = request.headers.get("sec-fetch-site")
         if (origin is not None and origin != expected) or (site is not None and site not in ("same-origin", "none")):
@@ -165,6 +187,8 @@ async def measure(request:Request, call_next):
             return JSONResponse({"detail": "Cross-origin administrative write rejected."}, status_code=403,
                                 headers={"Cache-Control": "no-store"})
     response=await call_next(request)
+    response.headers['Referrer-Policy'] = 'no-referrer'
+    response.headers['X-Content-Type-Options'] = 'nosniff'
     if request.url.path.startswith("/api/admin/"):
         response.headers["Cache-Control"] = "no-store"
         if hasattr(request.state, "session_expiry"):
@@ -177,6 +201,9 @@ async def measure(request:Request, call_next):
         with db() as con:
             con.execute("INSERT INTO metrics(path,status,ms,created) VALUES (?,?,?,?)",
                         (path,response.status_code,round((time.monotonic()-start)*1000,2),now()))
+            if DISPOSABLE_DEMO:
+                con.execute("DELETE FROM metrics WHERE id <= COALESCE((SELECT id FROM metrics ORDER BY id DESC LIMIT 1 OFFSET ?),0)",
+                            (DEMO_METRIC_LIMIT,))
     return response
 
 @app.get("/")
@@ -254,6 +281,10 @@ def create(data:NewRequest, request: Request):
                 if not con.execute("SELECT 1 FROM requests WHERE id=?", (previous["request_id"],)).fetchone():
                     raise HTTPException(409, "This report is no longer available. Start a new submission.")
                 return {"id": previous["request_id"], "status": "Submitted"}
+        # Check the capacity only after replay recovery, so a saved receipt
+        # remains recoverable when the demo fills up.
+        if DISPOSABLE_DEMO and con.execute("SELECT COUNT(*) FROM requests").fetchone()[0] >= DEMO_REQUEST_LIMIT:
+            raise HTTPException(503, "This fictional demo is full. Your details are still available; try again after the operator resets it.")
         rid = secrets.token_urlsafe(14)
         con.execute("INSERT INTO requests VALUES (?,?,?,?,?)",
                     (rid, data.category, description, "Submitted", now()))
@@ -483,7 +514,7 @@ def metrics(request:Request):
             FROM requests LEFT JOIN request_workflow w ON requests.id=w.request_id
             WHERE status != 'Resolved' GROUP BY category""")]
         checks = recent_checks(con)
-    return {**summary,"site_checks":checks,"workload":workload,"recent":recent,"request_counts":counts,"uptime_seconds":int(time.monotonic()-BOOT_TIME)}
+    return {**summary,"disposable_demo":DISPOSABLE_DEMO,"site_checks":checks,"workload":workload,"recent":recent,"request_counts":counts,"uptime_seconds":int(time.monotonic()-BOOT_TIME)}
 
 
 # A single prominent homepage notice, with immutable drafts and publication history.
