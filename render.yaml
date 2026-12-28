@@ -1,0 +1,20 @@
+# Explicitly free, disposable portfolio preview. No database or disk is provisioned.
+services:
+  - type: web
+    name: civicops-ai-demo
+    runtime: docker
+    plan: free
+    branch: main
+    autoDeployTrigger: 'off'
+    healthCheckPath: /api/health
+    envVars:
+      - key: CIVIC_DISPOSABLE_DEMO
+        value: "1"
+      - key: CIVIC_SECURE_COOKIE
+        value: "1"
+      - key: CIVIC_DB
+        value: /tmp/civic-demo.db
+      - key: CIVIC_ADMIN_PASSWORD
+        sync: false
+      - key: CIVIC_STAFF_ACCOUNTS
+        sync: false
