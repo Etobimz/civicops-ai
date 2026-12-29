@@ -4,13 +4,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 import sqlite3
 import time
-from urllib.parse import urlsplit
+import re
+from html.parser import HTMLParser
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 
 # Fixed public entry points and assets only. Never fetch request tracking paths.
 TARGETS = {
     "/": "text/html",
+    "/guide": "text/html",
     "/static/style.css": "text/css",
     "/static/app.js": "javascript",
     "/api/health": "application/json",
@@ -18,6 +21,65 @@ TARGETS = {
     "/api/notice": "application/json",
 }
 MAX_BODY = 512 * 1024
+MAX_DISCOVERED = 24
+PUBLIC_ASSET = re.compile(r"/static/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]+\.(?:css|js|png|jpg|jpeg|webp|svg|ico|woff2)")
+MEDIA_BY_EXTENSION = {
+    "css": "text/css", "js": "javascript", "png": "image/", "jpg": "image/",
+    "jpeg": "image/", "webp": "image/", "svg": "image/", "ico": "image/",
+    "woff2": "font/",
+}
+
+
+class PublicLinks(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.ids = set()
+        self.links = []
+
+    def handle_starttag(self, tag, attrs):
+        values = dict(attrs)
+        if values.get("id"):
+            self.ids.add(values["id"])
+        attr = "href" if tag in ("a", "link") else "src" if tag in ("script", "img") else None
+        if attr and values.get(attr):
+            self.links.append(values[attr])
+
+
+def inspect_links(body, origin, page, discovered):
+    """Inspect shipped HTML only. Never follow external, query or private URLs."""
+    parser = PublicLinks()
+    try:
+        parser.feed(body.decode("utf-8"))
+        parser.close()
+    except (UnicodeError, ValueError):
+        return "unexpected_content"
+    issue = None
+    for href in parser.links:
+        try:
+            absolute = urlsplit(urljoin(origin + page, href))
+            trusted = urlsplit(origin)
+        except ValueError:
+            issue = issue or "unexpected_link"
+            continue
+        if (absolute.scheme, absolute.netloc) != (trusted.scheme, trusted.netloc):
+            continue  # External links are deliberately outside this scanner's scope.
+        if absolute.query:
+            issue = issue or "unexpected_link"
+            continue
+        path = absolute.path or "/"
+        if path == page and absolute.fragment and absolute.fragment not in parser.ids:
+            issue = issue or "broken_anchor"
+        if path in TARGETS:
+            continue
+        if not PUBLIC_ASSET.fullmatch(path):
+            issue = issue or "unexpected_link"
+            continue
+        if path not in discovered:
+            if len(discovered) >= MAX_DISCOVERED:
+                issue = issue or "link_limit"
+                continue
+            discovered[path] = MEDIA_BY_EXTENSION[path.rsplit(".", 1)[1]]
+    return issue or "ok"
 
 
 def validate_origin(value):
@@ -38,7 +100,7 @@ def ensure_schema(con):
         outcome TEXT NOT NULL, PRIMARY KEY(run_id, path))""")
 
 
-def check(client, origin, path, media):
+def check(client, origin, path, media, discovered=None):
     started = time.monotonic()
     status = None
     outcome = "unreachable"
@@ -68,8 +130,10 @@ def check(client, origin, path, media):
                                    else "unexpected_content")
                     except (ValueError, UnicodeError):
                         outcome = "unexpected_content"
-                elif path == "/" and b"CivicOps AI" not in chunks:
+                elif path in ("/", "/guide") and b"CivicOps AI" not in chunks:
                     outcome = "unexpected_content"
+                elif path in ("/", "/guide") and discovered is not None:
+                    outcome = inspect_links(chunks, origin, path, discovered)
                 else:
                     outcome = "ok"
     except httpx.HTTPError:
@@ -82,7 +146,9 @@ def scan(origin, database):
     # Operator chooses the destination; fail if the existing database is absent.
     uri = Path(database).resolve().as_uri() + "?mode=rw"
     with httpx.Client(timeout=5, follow_redirects=False, trust_env=False) as client:
-        results = [check(client, origin, path, media) for path, media in TARGETS.items()]
+        discovered = {}
+        results = [check(client, origin, path, media, discovered) for path, media in TARGETS.items()]
+        results.extend(check(client, origin, path, media) for path, media in discovered.items())
     con = sqlite3.connect(uri, uri=True, timeout=5)
     try:
         con.execute("PRAGMA foreign_keys=ON")
