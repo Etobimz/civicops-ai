@@ -15,21 +15,42 @@ from db_tools import copy_database
 
 class ProbeHandler(BaseHTTPRequestHandler):
     broken = True
+    extra_links = False
+    broken_anchor = False
+    unsafe_link = False
+    broken_asset = False
+    seen = []
 
     def log_message(self, *args):
         pass
 
     def do_GET(self):
+        type(self).seen.append(self.path)
+        homepage = '<html><main id="main">CivicOps AI</main>'
+        if self.extra_links:
+            homepage += '<a href="#'+('missing' if self.broken_anchor else 'main')+'">Jump</a>'
+            homepage += '<link rel="stylesheet" href="/static/guide.css">'
+            homepage += '<a href="https://external.invalid/not-checked">External</a>'
+        if self.unsafe_link:
+            homepage += '<a href="/api/requests/fictional-private-reference">Unsafe</a>'
+        homepage += '</html>'
         payloads = {
-            "/": ("text/html", b"<html>CivicOps AI</html>"),
+            "/": ("text/html", homepage.encode()),
+            "/guide": ("text/html", b"<html>CivicOps AI guide</html>"),
+            "/static/guide.css": ("text/css", b"body{}"),
             "/static/style.css": ("text/css", b"body{}"),
             "/static/app.js": ("text/javascript", b"console.log(1)"),
             "/api/health": ("application/json", b'{"status":"ok","database":"ok"}'),
             "/api/services": ("application/json", b"[]"),
             "/api/notice": ("application/json", b"null"),
         }
+        if self.path not in payloads:
+            self.send_error(404)
+            return
         media, body = payloads[self.path]
-        self.send_response(404 if self.broken and self.path == "/static/app.js" else 200)
+        broken = ((self.broken and self.path == "/static/app.js") or
+                  (self.broken_asset and self.path == "/static/guide.css"))
+        self.send_response(404 if broken else 200)
         self.send_header("Content-Type", media)
         self.end_headers()
         self.wfile.write(body)
@@ -71,6 +92,44 @@ class OperationsTests(unittest.TestCase):
         for origin in ("file:///tmp/db", "http://user:secret@example.com", "https://example.com/api"):
             with self.assertRaises(ValueError):
                 validate_origin(origin)
+
+    def test_discovered_asset_anchor_and_private_link(self):
+        with tempfile.TemporaryDirectory() as folder:
+            database = str(Path(folder) / "links.db")
+            with sqlite3.connect(database):
+                pass
+            server = ThreadingHTTPServer(("127.0.0.1", 0), ProbeHandler)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            origin = f"http://127.0.0.1:{server.server_port}"
+            try:
+                ProbeHandler.broken = False
+                ProbeHandler.extra_links = ProbeHandler.broken_anchor = ProbeHandler.broken_asset = True
+                ProbeHandler.seen = []
+                first = {r[0]: r[3] for r in scan(origin, database)}
+                self.assertEqual(first["/"], "broken_anchor")
+                self.assertEqual(first["/static/guide.css"], "http_error")
+                ProbeHandler.broken_anchor = ProbeHandler.broken_asset = False
+                ProbeHandler.unsafe_link = True
+                second = {r[0]: r[3] for r in scan(origin, database)}
+                self.assertEqual(second["/"], "unexpected_link")
+                self.assertEqual(second["/static/guide.css"], "ok")
+                self.assertNotIn("/api/requests/fictional-private-reference", ProbeHandler.seen)
+                with sqlite3.connect(database) as con:
+                    con.row_factory = sqlite3.Row
+                    rows = recent_checks(con)["results"]
+                    self.assertTrue(next(r for r in rows if r["path"] == "/static/guide.css")["repaired"])
+                    self.assertNotIn("fictional-private-reference", str(rows))
+                ProbeHandler.unsafe_link = False
+                self.assertTrue(all(r[3] == "ok" for r in scan(origin, database)))
+                with sqlite3.connect(database) as con:
+                    con.row_factory = sqlite3.Row
+                    self.assertTrue(next(r for r in recent_checks(con)["results"] if r["path"] == "/")["repaired"])
+            finally:
+                ProbeHandler.extra_links = ProbeHandler.broken_anchor = ProbeHandler.broken_asset = ProbeHandler.unsafe_link = False
+                server.shutdown()
+                server.server_close()
+                thread.join()
 
     def test_backup_restore_tracking_and_no_overwrite(self):
         with tempfile.TemporaryDirectory() as folder:
