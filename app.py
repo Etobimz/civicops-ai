@@ -5,12 +5,13 @@ from pathlib import Path
 from datetime import datetime, timezone
 from fastapi import FastAPI, HTTPException, Request, Response, Query
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import make_pipeline
 from site_probe import recent_checks, validate_origin
+from service_guide import find_excerpt, guide_html
 
 ROOT = Path(__file__).parent
 DB = os.getenv("CIVIC_DB", str(ROOT / "civic.db"))
@@ -223,6 +224,15 @@ def services():
     ]
 
 class TextInput(BaseModel): text:str=Field(min_length=3,max_length=500)
+@app.get("/guide", response_class=HTMLResponse)
+def public_guide():
+    return guide_html()
+
+@app.post("/api/guide/lookup")
+def guide_lookup(data: TextInput, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return find_excerpt(data.text)
+
 @app.post("/api/assistant")
 def assistant(data:TextInput):
     vector=MODEL[0].transform([data.text])

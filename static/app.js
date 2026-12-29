@@ -50,6 +50,29 @@ document.querySelectorAll('[data-view]').forEach(b=>b.addEventListener('click',e
 let services=[];const icons={roads:'↗',waste:'♻',parks:'♧',water:'≈',permits:'▤',general:'?'};const name=id=>services.find(s=>s.id===id)?.name||id;
 async function init(){services=await api('/services');services.forEach(s=>{let b=node('button',undefined,'service');b.append(node('span',icons[s.id]),node('strong',s.name),node('small',s.description),node('b','Request service →'));b.addEventListener('click',()=>{$('#category').value=s.id;show('submit')});$('#services').append(b);let o=node('option',s.name);o.value=s.id;$('#category').append(o)})}
 $('#assistant-form').onsubmit=async e=>{e.preventDefault();try{let a=await api('/assistant','POST',{text:$('#ask').value});report('#assistant-result',a.message);let b=node('button','Use this service','secondary');b.onclick=()=>{$('#category').value=a.category;$('#description').value=$('#ask').value.trim();show('submit');if($('#description').value.length<8){report('#request-result','Add more detail before submitting (at least 8 characters).');$('#description').focus()}};$('#assistant-result').append(b)}catch(err){report('#assistant-result',err.message)}};
+let guideAttempt = 0;
+$('#guide-form').onsubmit = async event => {
+    event.preventDefault();
+    const attempt = ++guideAttempt;
+    report('#guide-result', 'Looking up the guide…');
+    try {
+        const result = await api('/guide/lookup', 'POST', {text: $('#guide-question').value.trim()});
+        if (attempt !== guideAttempt) return;
+        report('#guide-result', result.message);
+        if (result.source) {
+            const link = node('a', 'Source: '+result.source.title+' ('+result.source.version+')');
+            link.href = result.source.url;
+            $('#guide-result').append(link);
+        } else {
+            const link = node('a', 'Browse service guide');
+            link.href = '/guide';
+            $('#guide-result').append(link);
+        }
+    } catch (error) {
+        if (attempt !== guideAttempt) return;
+        report('#guide-result', 'Guide lookup failed. Your question is still here; retry or browse the full guide above.');
+    }
+};
 // Keep the same random key when a submission response is lost. An edited
 // report or a successful submission starts a different attempt.
 let pendingSubmission = null;
