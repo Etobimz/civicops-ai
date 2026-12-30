@@ -119,6 +119,10 @@ A draft `render.yaml` defines one free Docker web service, no paid resources, no
 
 Reference: https://render.com/docs/free and https://render.com/docs/blueprint-spec .
 
+## Monitoring incident lifecycle (December 30, 2026)
+
+Each operator scan records one open incident per failing public path and trusted origin. Repeated failures increment the incident's count, not its alert count. A successful check resolves that incident and captures one recovery alert. Both transitions are stored atomically with the scan and visible to the administrator; the local recipient is the configured administrator username `admin`. No email, webhook or external delivery occurs. Resolved history retains the latest 100 incidents; open incidents are not removed by retention. Removing an asset from the page does not prove it was repaired: an unobserved path stays open. The history starts with scans after this update; older scans are not retroactively converted. The test fixture returns HTTP 404 twice for the Parks service image, restores it, then checks that only one failure and one recovery were captured and staff cannot read them. Independent scheduled public checks remain a deployment follow-up.
+
 ## Fictional service-guide lookup (December 29, 2026)
 
 Residents can browse /guide or request a published excerpt on the Services page. The lookup matches normalized topic phrases against eight versioned fictional sections, returns verbatim text with a direct section link, and abstains on zero or multiple topic matches. This is conservative extractive retrieval, not a generative LLM or comprehensive municipal policy search. Try "blocked storm drain" or "missed collection"; verify the linked source. Try an unrelated or mixed-topic question and expect a fallback. No real fees, dates or personal data. Tests verify all section links and mobile Chromium lookup. Follow-ups: broader paraphrase evaluation, actual assistive technology checks, and more source documents when needed.
@@ -132,3 +136,7 @@ The operator scan now includes /guide and inspects the two shipped public HTML p
 Each department has an original AI-generated scene of fictional Northhaven. The six local WebP files in `static/services/` load lazily. Each button keeps its text and works without the image. The images are decorative, so their empty alt text avoids repeating the department name to screen readers.
 
 The site scanner discovers all six image paths in the HTML template alongside the seven fixed routes. The browser test decodes every image at a phone viewport and checks keyboard selection. For a manual fallback check, block one image request, reload the homepage and open that department from its text.
+
+## Mobile directory-first navigation (December 30, 2026)
+
+Active notices precede the compact hero; the six service cards precede the assistant and guide in both DOM and visual order. Keyboard shortcuts focus the directory, assistant or guide headings. On phones, decorative images sit beside readable card text rather than occupying full-width rows. The browser regression checks a 375px viewport with and without a published notice, heading focus, Tab to the first service card and horizontal overflow. Physical-device and screen-reader checks remain open.

@@ -19,6 +19,29 @@ from playwright.sync_api import sync_playwright, expect
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def check_home_order(page, notice=False):
+    expect(page.locator("#services .service")).to_have_count(6)
+    expect(page.locator("#public-notice")).to_be_visible() if notice else expect(page.locator("#public-notice")).to_be_hidden()
+    assert page.evaluate("""() => {
+        const top = s => document.querySelector(s).getBoundingClientRect().top;
+        return top('#services') < top('#assistant-form') && top('#assistant-form') < top('#guide-form');
+    }""")
+    if notice:
+        assert page.evaluate("document.querySelector('#public-notice').getBoundingClientRect().top < document.querySelector('#services').getBoundingClientRect().top")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    # Native links are keyboard reachable and focus their section headings.
+    link = page.get_by_role("link", name="Explore services", exact=True)
+    link.focus()
+    page.keyboard.press("Enter")
+    expect(page.locator("#service-directory")).to_be_focused()
+    page.keyboard.press("Tab")
+    expect(page.locator("#services .service").first).to_be_focused()
+    page.get_by_role("link", name="Get a suggestion", exact=True).press("Enter")
+    expect(page.locator("#service-assistant")).to_be_focused()
+    page.get_by_role("link", name="Read the service guide", exact=True).press("Enter")
+    expect(page.locator("#guide-heading")).to_be_focused()
+
+
 def exercise(browser, url):
     resident = browser.new_context(viewport={"width": 375, "height": 812},
                                    is_mobile=True, has_touch=True)
@@ -26,7 +49,7 @@ def exercise(browser, url):
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.goto(url)
-    expect(page.locator("#services .service")).to_have_count(6)
+    check_home_order(page)
     for department in ("roads", "waste", "parks", "water", "permits", "general"):
         photo = page.locator(f'#services img[data-service="{department}"]')
         expect(photo).to_have_attribute("alt", "")
@@ -138,6 +161,7 @@ def exercise(browser, url):
     expect(editor.get_by_role("button", name="Withdraw notice")).to_be_visible()
     page.reload()
     expect(page.locator("#notice-content")).to_contain_text("Fictional collection delay")
+    check_home_order(page, notice=True)
     editor.get_by_label("Title", exact=True).fill("Fictional schedule correction")
     expect(editor.get_by_role("button", name="Publish saved draft")).to_be_disabled()
     editor.get_by_role("button", name="Save draft and preview").click()

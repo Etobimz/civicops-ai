@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import make_pipeline
-from site_probe import recent_checks, validate_origin
+from site_probe import recent_checks, recent_incidents, validate_origin
 from service_guide import find_excerpt, guide_html
 
 ROOT = Path(__file__).parent
@@ -544,7 +544,8 @@ def metrics(request:Request):
             FROM requests LEFT JOIN request_workflow w ON requests.id=w.request_id
             WHERE status != 'Resolved' GROUP BY category""")]
         checks = recent_checks(con)
-    return {**summary,"disposable_demo":DISPOSABLE_DEMO,"site_checks":checks,"workload":workload,"recent":recent,"request_counts":counts,"uptime_seconds":int(time.monotonic()-BOOT_TIME)}
+        incidents = recent_incidents(con)
+    return {**summary,"disposable_demo":DISPOSABLE_DEMO,"site_checks":checks,"site_incidents":incidents,"workload":workload,"recent":recent,"request_counts":counts,"uptime_seconds":int(time.monotonic()-BOOT_TIME)}
 
 
 # A single prominent homepage notice, with immutable drafts and publication history.
