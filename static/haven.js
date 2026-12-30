@@ -5,6 +5,42 @@
     const input = $('#ask');
     const status = $('#haven-status');
     const send = $('#haven-send');
+    const panel = $('#haven-panel');
+    const launcher = $('#haven-launcher');
+
+    function openHaven() {
+        if (panel.open) return;
+        launcher.setAttribute('aria-expanded', 'true');
+        panel.showModal();
+        fitPanel();
+        log.scrollTop = log.scrollHeight;
+    }
+
+    launcher.onclick = openHaven;
+    $('#haven-close').onclick = () => panel.close();
+    panel.addEventListener('close', () => {
+        if (panel.open) return;
+        launcher.setAttribute('aria-expanded', 'false');
+        if (location.hash === '#service-assistant') {
+            history.replaceState(history.state, '', location.pathname + location.search);
+        }
+    });
+    panel.addEventListener('click', event => {
+        if (event.target !== panel) return;
+        const rect = panel.getBoundingClientRect();
+        if (event.clientX < rect.left || event.clientX > rect.right ||
+            event.clientY < rect.top || event.clientY > rect.bottom) panel.close();
+    });
+    // Keep the composer above the on-screen keyboard on mobile browsers.
+    function fitPanel() {
+        const viewport = window.visualViewport;
+        if (!viewport || !panel.open) return;
+        panel.style.setProperty('--visible-height', viewport.height + 'px');
+        panel.style.setProperty('--keyboard', Math.max(0, innerHeight - viewport.height - viewport.offsetTop) + 'px');
+    }
+    window.visualViewport?.addEventListener('resize', fitPanel);
+    window.visualViewport?.addEventListener('scroll', fitPanel);
+
     let turn = 0;
     let draft;
     let stage;
@@ -34,10 +70,11 @@
                 say(label, 'You');
                 actions.replaceChildren();
                 choose();
-                if (!$('#home').classList.contains('hidden') && !input.disabled) input.focus();
+                if (panel.open && !input.disabled) input.focus();
             };
             actions.append(button);
         }
+        log.scrollTop = log.scrollHeight;
     }
 
     function prompt(next, hint = 'Ask about a city service…', max = 500) {
@@ -65,6 +102,7 @@
 
     function track() {
         reset();
+        panel.close();
         show('track');
         $('#reference').focus();
     }
@@ -83,7 +121,7 @@
             say('The service list is unavailable. Reload the page to try again.');
             return;
         }
-        prompt('type', 'Choose or ask a question…');
+        prompt('type', 'Choose or ask…');
         say('For ' + service.name + ', which request fits best?');
         choices([
             ...service.issues.map(issue => [issue.label, () => selectType(issue)]),
@@ -149,6 +187,7 @@
         if (requestInProgress()) {
             say('You already have a request in progress. I’ve kept your original entries. Finish that request before starting another.');
             choices([['Return to existing request', () => {
+                panel.close();
                 show('submit');
                 $('#description').focus();
             }], ['Start over', reset]]);
@@ -170,6 +209,7 @@
         $('#description').value = draft.text + detail;
         clearRequestErrors();
         reset();
+        panel.close();
         show('submit');
         report('#request-result', 'Draft from Haven. Check your details before submitting.');
         $('#description').focus();
@@ -202,7 +242,7 @@
             input.value = text;
             say('I couldn’t look that up. Your question is still here. Try again or choose a service directly.');
         } finally {
-            if (current === turn && !$('#home').classList.contains('hidden')
+            if (current === turn && panel.open
                 && document.activeElement === document.body) input.focus();
         }
     }
@@ -267,6 +307,12 @@
             status.textContent = '';
         }
     });
+    $('#haven-track').onclick = track;
     $('#haven-clear').onclick = () => { reset(); input.focus(); };
     reset();
+    function openFromLink() {
+        if (location.hash === '#service-assistant') openHaven();
+    }
+    window.addEventListener('hashchange', openFromLink);
+    openFromLink();
 })();
