@@ -31,3 +31,29 @@ class GuideTests(unittest.TestCase):
         self.assertEqual(client.post("/api/guide/lookup", json={"text": "a"*501}).status_code, 422)
         result = client.post("/api/guide/lookup", json={"text": "What is the exact building permit fee?"}).json()
         self.assertIn("does not establish", result["message"])
+
+    def test_haven_routes_with_evidence_and_a_safe_fallback(self):
+        client = TestClient(app)
+        def ask(text):
+            result = client.post("/api/haven", json={"text": text})
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(result.headers["Cache-Control"], "no-store")
+            return result.json()
+
+        for key, _, phrases, excerpt in ARTICLES:
+            with self.subTest(section=key):
+                reply = ask(phrases[0])
+                self.assertEqual(reply["guide"]["message"], excerpt)
+                self.assertEqual(reply["guide"]["source"]["url"], "/guide#" + key)
+                if key not in ("tracking", "emergency"):
+                    self.assertEqual(reply["category"], key)
+        suggestion = ask("My compost cart is missing")
+        self.assertEqual(suggestion["category"], "waste")
+        self.assertFalse(suggestion["guide"]["found"])
+        self.assertIsNone(suggestion["guide"]["source"])
+        self.assertEqual(ask("My recycling hasn't been collected")["category"],"waste")
+        self.assertEqual(ask("What is the moon made of?")["intent"],"clarify")
+        self.assertCountEqual(ask("A pothole and a water leak")["choices"],["roads","water"])
+        self.assertEqual(ask("Track my request about a pothole")["intent"],"tracking")
+        self.assertEqual(ask("Emergency water leak")["intent"],"emergency")
+        self.assertEqual(client.post("/api/haven",json={"text":"x"*501}).status_code,422)

@@ -68,6 +68,14 @@ async function init() {
                     node('b', 'Request service →'));
         button.append(copy);
         button.addEventListener('click', () => {
+            if ($('#category').value !== service.id && requestInProgress()) {
+                show('submit');
+                if (!submitting && !pendingSubmission) {
+                    report('#request-result', 'Your draft is still here. To change departments, use the department field on this form.');
+                }
+                $('#description').focus();
+                return;
+            }
             $('#category').value = service.id;
             show('submit');
         });
@@ -75,33 +83,13 @@ async function init() {
         $('#category').append(new Option(service.name, service.id));
     }
 }
-$('#assistant-form').onsubmit=async e=>{e.preventDefault();try{let a=await api('/assistant','POST',{text:$('#ask').value});report('#assistant-result',a.message);let b=node('button','Use this service','secondary');b.onclick=()=>{$('#category').value=a.category;$('#description').value=$('#ask').value.trim();show('submit');if($('#description').value.length<8){report('#request-result','Add more detail before submitting (at least 8 characters).');$('#description').focus()}};$('#assistant-result').append(b)}catch(err){report('#assistant-result',err.message)}};
-let guideAttempt = 0;
-$('#guide-form').onsubmit = async event => {
-    event.preventDefault();
-    const attempt = ++guideAttempt;
-    report('#guide-result', 'Looking up the guide…');
-    try {
-        const result = await api('/guide/lookup', 'POST', {text: $('#guide-question').value.trim()});
-        if (attempt !== guideAttempt) return;
-        report('#guide-result', result.message);
-        if (result.source) {
-            const link = node('a', 'Source: '+result.source.title+' ('+result.source.version+')');
-            link.href = result.source.url;
-            $('#guide-result').append(link);
-        } else {
-            const link = node('a', 'Browse service guide');
-            link.href = '/guide';
-            $('#guide-result').append(link);
-        }
-    } catch (error) {
-        if (attempt !== guideAttempt) return;
-        report('#guide-result', 'Guide lookup failed. Your question is still here; retry or browse the full guide above.');
-    }
-};
 // Keep the same random key when a submission response is lost. An edited
 // report or a successful submission starts a different attempt.
 let pendingSubmission = null;
+function requestInProgress() {
+    return Boolean(submitting || pendingSubmission || $('#description').value
+        || $('#incident-location').value || $('#issue-type').value);
+}
 let submitting = false;
 const requestFields = ['category', 'issue-type', 'incident-location', 'description'];
 function clearRequestErrors() {
@@ -588,5 +576,7 @@ async function loadNoticeEditor(view) {
         if (view === adminView) report('#notice-result',error.message);
     }
 }
-init().catch(e => report('#assistant-result', e.message));
+init().catch(() => {
+    report('#services', 'The service list is unavailable. Reload the page to try again.');
+});
 loadPublicNotice();

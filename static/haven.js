@@ -1,0 +1,260 @@
+// Haven guides a resident to the existing form. Only that form submits cases.
+(() => {
+    const log = $('#haven-log');
+    const actions = $('#haven-actions');
+    const input = $('#ask');
+    const status = $('#haven-status');
+    const send = $('#haven-send');
+    let turn = 0;
+    let draft;
+    let stage;
+
+    function say(text, speaker = 'Haven', source = null) {
+        const message = node('div', undefined, speaker === 'You' ? 'turn resident' : 'turn');
+        message.append(node('strong', speaker), node('div', text));
+        if (source) {
+            const link = node('a', 'Source: ' + source.title + ' · ' + source.version + ' ↗');
+            link.href = source.url;
+            link.target = '_blank';
+            link.rel = 'noopener';
+            message.append(link);
+        }
+        log.append(message);
+        log.scrollTop = log.scrollHeight;
+    }
+
+    function choices(options) {
+        actions.replaceChildren();
+        for (const [label, choose] of options) {
+            const button = node('button', label, 'secondary');
+            button.type = 'button';
+            button.onclick = () => {
+                status.textContent = '';
+                input.removeAttribute('aria-invalid');
+                say(label, 'You');
+                actions.replaceChildren();
+                choose();
+                if (!$('#home').classList.contains('hidden') && !input.disabled) input.focus();
+            };
+            actions.append(button);
+        }
+    }
+
+    function prompt(next, hint = 'Ask about a city service…', max = 500) {
+        stage = next;
+        input.placeholder = hint;
+        input.maxLength = max;
+        input.disabled = send.disabled = false;
+        input.removeAttribute('aria-invalid');
+        status.textContent = '';
+    }
+
+    function reset() {
+        ++turn; // Ignore a response that arrives after Clear chat.
+        log.replaceChildren();
+        input.value = '';
+        draft = {};
+        prompt('question');
+        say('Hi, I’m Haven. What do you need help with? I can look up the city guide or help prepare a request.');
+        choices([
+            ['Missed recycling', () => ask('My recycling was not collected.')],
+            ['Blocked storm drain', () => ask('A storm drain is blocked.')],
+            ['Track a request', track]
+        ]);
+    }
+
+    function track() {
+        reset();
+        show('track');
+        $('#reference').focus();
+    }
+
+    function departments(ids = []) {
+        prompt('question');
+        const available = services.filter(s => !ids.length || ids.includes(s.id));
+        say('Which department should handle this? You can also type a new question.');
+        choices(available.map(s => [s.name, () => selectService(s.id)]));
+    }
+
+    function selectService(category) {
+        draft = {category, text: draft.text};
+        const service = services.find(s => s.id === category);
+        if (!service) {
+            say('The service list is unavailable. Reload the page to try again.');
+            return;
+        }
+        prompt('type', 'Choose or ask a question…');
+        say('For ' + service.name + ', which request fits best?');
+        choices([
+            ...service.issues.map(issue => [issue.label, () => selectType(issue)]),
+            ['Other or unsure', () => selectType(null)],
+            ['Change department', () => departments()]
+        ]);
+    }
+
+    function selectType(issue) {
+        draft.issue = issue;
+        draft.location = '';
+        if (issue?.id === 'missed_pickup') {
+            const mentioned = draft.text.match(/\b(recycling|garbage|compost)\b/gi) || [];
+            if (mentioned.length === 1) {
+                material(mentioned[0][0].toUpperCase() + mentioned[0].slice(1).toLowerCase());
+                return;
+            }
+            chooseMaterial();
+        } else {
+            requestLocation();
+        }
+    }
+
+    function chooseMaterial() {
+        prompt('material', 'Recycling, garbage or compost?');
+        say('Which collection was missed?');
+        choices(['Recycling', 'Garbage', 'Compost', 'Unsure'].map(label =>
+            [label, () => material(label)]));
+    }
+
+    function material(label) {
+        if (draft.material && draft.material !== 'Unsure' && label !== 'Unsure') {
+            const kinds = draft.text.match(/\b(recycling|garbage|compost)\b/gi);
+            if (kinds?.length === 1 && kinds[0].toLowerCase() === draft.material.toLowerCase()) {
+                draft.text = draft.text.replace(/\b(recycling|garbage|compost)\b/i, label.toLowerCase());
+            }
+        }
+        draft.material = label;
+        requestLocation();
+    }
+
+    function requestLocation() {
+        if (!draft.issue?.location_prompt) return review();
+        prompt('location', 'Enter a fictional location…', 160);
+        say(draft.issue.location_prompt + ' Use fictional details only.');
+        const options = [['Change request type', () => selectService(draft.category)]];
+        if (draft.material) {
+            say('Collection: ' + draft.material + '. You can change it below.');
+            options.unshift(['Change collection', chooseMaterial]);
+        }
+        choices(options);
+    }
+
+    function review() {
+        prompt('question');
+        const lines = [name(draft.category), draft.issue?.label, draft.material, draft.location].filter(Boolean);
+        say(lines.join(' · ') + '\nNothing has been sent. You can edit the details on the request form.');
+        choices([['Review request', openForm], ['Change department', () => departments()], ['Start over', reset]]);
+    }
+
+    function openForm() {
+        // A resident may have left a half-completed form or an uncertain retry.
+        if (requestInProgress()) {
+            say('You already have a request in progress. I’ve kept your original entries. Finish that request before starting another.');
+            choices([['Return to existing request', () => {
+                show('submit');
+                $('#description').focus();
+            }], ['Start over', reset]]);
+            return;
+        }
+        const detail = draft.material && draft.material !== 'Unsure'
+            && !draft.text.toLowerCase().includes(draft.material.toLowerCase()) ? ' Collection: ' + draft.material + '.' : '';
+        if ((draft.text + detail).length > 500) {
+            say('Please shorten the description so the collection type also fits within 500 characters.');
+            prompt('shorten', 'Shorter description…', 500 - detail.length);
+            input.value = draft.text;
+            return;
+        }
+        $('#category').value = draft.category;
+        syncIssueFields();
+        $('#issue-type').value = draft.issue?.id || '';
+        syncIssueFields();
+        $('#incident-location').value = draft.location || '';
+        $('#description').value = draft.text + detail;
+        clearRequestErrors();
+        reset();
+        show('submit');
+        report('#request-result', 'Draft from Haven. Check your details before submitting.');
+        $('#description').focus();
+    }
+
+    async function ask(text) {
+        const current = ++turn;
+        draft = {text};
+        choices([]);
+        input.disabled = send.disabled = true;
+        status.textContent = 'Checking city services…';
+        try {
+            const answer = await api('/haven', 'POST', {text});
+            if (current !== turn) return;
+            prompt('question');
+            if (answer.guide?.found) say(answer.guide.message, 'Haven', answer.guide.source);
+            if (answer.intent === 'emergency') return;
+            if (answer.intent === 'tracking') {
+                choices([['Open private tracking', track]]);
+            } else if (answer.intent === 'clarify') {
+                say('I couldn’t narrow that down to one service.');
+                departments(answer.choices);
+            } else {
+                if (!answer.guide.found) say('My routing suggestion is ' + name(answer.category) + '. Please check the department.');
+                selectService(answer.category);
+            }
+        } catch {
+            if (current !== turn) return;
+            prompt('question');
+            input.value = text;
+            say('I couldn’t look that up. Your question is still here. Try again or choose a service directly.');
+        } finally {
+            if (current === turn && !$('#home').classList.contains('hidden')
+                && document.activeElement === document.body) input.focus();
+        }
+    }
+
+    $('#assistant-form').onsubmit = event => {
+        event.preventDefault();
+        if (send.disabled) return;
+        const text = input.value.trim();
+        if (stage === 'question' && /^(hello|hey|hi)[!. ]*$/i.test(text)) {
+            say(text, 'You');
+            input.value = '';
+            say('Hi! You can choose a reply below or ask me about a city service.');
+            return;
+        }
+        if (!text || text.length > input.maxLength || (stage !== 'location' && text.length < 3)) {
+            status.textContent = 'Enter ' + (stage === 'location' ? '1' : '3') + '–' + input.maxLength + ' characters.';
+            input.setAttribute('aria-invalid', 'true');
+            input.focus();
+            return;
+        }
+        input.value = '';
+        input.removeAttribute('aria-invalid');
+        status.textContent = '';
+        const lower = text.toLowerCase();
+        if (/^(start over|clear chat)$/.test(lower)) return reset();
+        const match = [...actions.children].find(button => button.textContent.toLowerCase() === lower);
+        if (match) return match.click();
+        say(text, 'You');
+        if (/\b(emergency|immediate danger|life[- ]threatening|immediate threat)\b/i.test(text)) return ask(text);
+        if (/^(?:how (?:do|can) i )?track (?:my |a |an )?(?:request|report|case|complaint)\b/i.test(text)) return track();
+        if (stage === 'location') {
+            if (/\?$/.test(text)) {
+                say(draft.issue.location_prompt + ' A fictional landmark is enough.');
+                return;
+            }
+            draft.location = text;
+            review();
+        } else if (stage === 'shorten') {
+            draft.text = text;
+            review();
+        } else if (stage === 'material' && /\b(recycling|garbage|compost)\b/i.test(text)) {
+            material(text.match(/\b(recycling|garbage|compost)\b/i)[0]);
+        } else {
+            ask(text);
+        }
+    };
+    $('#ask').addEventListener('input', () => {
+        if (input.hasAttribute('aria-invalid')) {
+            input.removeAttribute('aria-invalid');
+            status.textContent = '';
+        }
+    });
+    $('#haven-clear').onclick = () => { reset(); input.focus(); };
+    reset();
+})();
