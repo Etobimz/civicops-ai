@@ -47,8 +47,34 @@ async function api(path, method = 'GET', data, headers = {}) {
 function report(id,message){let el=$(id);el.replaceChildren(node('div',message,'result'))}
 function show(id){document.querySelectorAll('.view').forEach(v=>v.classList.toggle('hidden',v.id!==id));window.scrollTo(0,0);if(id==='home')loadPublicNotice();if(id==='submit')syncIssueFields();if(id==='admin')loadAdmin().catch(()=>{})}
 document.querySelectorAll('[data-view]').forEach(b=>b.addEventListener('click',e=>{e.preventDefault();show(b.dataset.view)}));
-let services=[];const icons={roads:'↗',waste:'♻',parks:'♧',water:'≈',permits:'▤',general:'?'};const name=id=>services.find(s=>s.id===id)?.name||id;
-async function init(){services=await api('/services');services.forEach(s=>{let b=node('button',undefined,'service');b.append(node('span',icons[s.id]),node('strong',s.name),node('small',s.description),node('b','Request service →'));b.addEventListener('click',()=>{$('#category').value=s.id;show('submit')});$('#services').append(b);let o=node('option',s.name);o.value=s.id;$('#category').append(o)})}
+let services = [];
+const name = id=>services.find(s=>s.id===id)?.name||id;
+async function init() {
+    services = await api('/services');
+    // Keep the asset URLs in the HTML so the public link scanner can check them.
+    const photos = new Map([...$('#service-photos').content.querySelectorAll('img')]
+        .map(image => [image.dataset.service, image]));
+    for (const service of services) {
+        const button = node('button', undefined, 'service');
+        button.type = 'button';
+        const photo = photos.get(service.id);
+        if (photo) {
+            const image = photo.cloneNode();
+            image.addEventListener('error', () => image.remove(), {once:true});
+            button.append(image);
+        }
+        const copy = node('span', undefined, 'service-copy');
+        copy.append(node('strong', service.name), node('small', service.description),
+                    node('b', 'Request service →'));
+        button.append(copy);
+        button.addEventListener('click', () => {
+            $('#category').value = service.id;
+            show('submit');
+        });
+        $('#services').append(button);
+        $('#category').append(new Option(service.name, service.id));
+    }
+}
 $('#assistant-form').onsubmit=async e=>{e.preventDefault();try{let a=await api('/assistant','POST',{text:$('#ask').value});report('#assistant-result',a.message);let b=node('button','Use this service','secondary');b.onclick=()=>{$('#category').value=a.category;$('#description').value=$('#ask').value.trim();show('submit');if($('#description').value.length<8){report('#request-result','Add more detail before submitting (at least 8 characters).');$('#description').focus()}};$('#assistant-result').append(b)}catch(err){report('#assistant-result',err.message)}};
 let guideAttempt = 0;
 $('#guide-form').onsubmit = async event => {

@@ -122,3 +122,9 @@ Residents can browse /guide or request a published excerpt on the Services page.
 ## Bounded public link and anchor inspection (December 29, 2026)
 
 The operator scan now includes /guide and inspects the two shipped public HTML pages for broken same-page anchors and linked public CSS, JavaScript, image and font resources (up to 24 additional static paths). Known public paths are checked; unexpected local paths or query-bearing links mark the page as unexpected_link without requesting or recording the suspect target. External links are not followed; cross-page fragments, JavaScript-created links and full accessibility auditing are out of scope. Scan twice after fixing a missing linked asset to see its repair flag. Regression tests exercise a real HTTP 404, broken anchor, repair and an unsafe tracking link that must not be fetched. The live-app browser and Docker probes cover seven fixed endpoints. Follow-up: independent scheduled public probes after an HTTPS host is available.
+
+## Service directory images (December 29, 2026)
+
+Each department has an original AI-generated scene of fictional Northhaven. The six local WebP files in `static/services/` load lazily. Each button keeps its text and works without the image. The images are decorative, so their empty alt text avoids repeating the department name to screen readers.
+
+The site scanner discovers all six image paths in the HTML template alongside the seven fixed routes. The browser test decodes every image at a phone viewport and checks keyboard selection. For a manual fallback check, block one image request, reload the homepage and open that department from its text.
