@@ -47,3 +47,29 @@ input,textarea,select{width:100%;padding:12px;border:1px solid #aebfc6;border-ra
 .transfer p, #admin-requests td {overflow-wrap:anywhere}
 .transfer summary:focus-visible {outline:3px solid #e2a144; outline-offset:2px}
 #workload-table :is(td,th):nth-child(n+2) {text-align:right; font-variant-numeric:tabular-nums}
+
+/* Directory-first layout: visual order follows keyboard and reading order. */
+.hero-inner {grid-template-columns:1fr;gap:0}
+.home-links {display:flex;flex-wrap:wrap;gap:8px 18px;margin-top:16px}
+.home-links a {color:#e1ecee;padding:6px 0;text-underline-offset:3px}
+#public-notice {padding-top:16px;padding-bottom:0}
+#public-notice .panel {margin-bottom:16px;padding:16px}
+@media(max-width:760px){
+  .nav {gap:8px;padding:12px 16px;min-height:auto}
+  .nav nav {gap:0 4px}
+  .nav nav button {padding:8px 7px;min-height:44px;font-size:14px}
+  .hero {padding:22px 0}
+  .hero h1 {font-size:36px;margin:8px 0}
+  .hero p {font-size:16px;margin-bottom:12px}
+  .home-links {margin-top:8px;gap:4px 12px;font-size:14px}
+  #home .section {padding-top:20px;padding-bottom:20px}
+  #home .section-heading {margin-bottom:12px;gap:0}
+  #home .section-heading p {margin-bottom:4px}
+  .services {gap:12px}
+  .service {flex-direction:row;align-items:stretch}
+  .service img {width:28%;aspect-ratio:auto;object-fit:cover;min-height:100px}
+  .service-copy {padding:12px;gap:4px;min-width:0}
+  .service strong {font-size:17px}
+  .service small {font-size:13px}
+  .service b {padding-top:3px}
+}
