@@ -6,7 +6,7 @@ VERSION = "2026-12-29"
 ARTICLES = (
     ("roads", "Roads and sidewalks", ("pothole", "potholes", "streetlight", "street light", "sidewalk"),
      "Choose Roads and sidewalks for a pothole or streetlight outage. Select the relevant issue type, describe the problem and enter a fictional intersection or landmark. This demo does not dispatch crews."),
-    ("waste", "Waste and recycling", ("missed collection", "missed pickup", "missed recycling", "garbage pickup", "collection schedule", "recycling schedule"),
+    ("waste", "Waste and recycling", ("missed collection", "missed pickup", "missed recycling", "garbage pickup", "garbage was not collected", "garbage hasn t been collected", "recycling hasn t been collected", "compost hasn t been collected", "missed garbage", "recycling was not collected", "collection schedule", "recycling schedule"),
      "Choose Waste and recycling. For missed collection, enter a fictional collection block or nearby landmark. For a collection schedule question, location is not required. This fictional guide has no actual collection dates."),
     ("parks", "Parks and recreation", ("damaged playground", "broken swing", "playground", "park maintenance"),
      "Choose Parks and recreation for a damaged playground or park maintenance report. Provide the fictional park name and play area or nearest landmark. Do not identify people in the report."),
@@ -23,11 +23,14 @@ ARTICLES = (
 )
 
 
-def find_excerpt(question):
+def matching_articles(question):
     # Exact normalized topic phrases, not a generative answer or a confidence score.
     normalized = " " + " ".join(re.findall(r"[a-z0-9]+", question.lower())) + " "
-    matches = [article for article in ARTICLES
+    return [article for article in ARTICLES
                if any(" " + phrase + " " in normalized for phrase in article[2])]
+
+def find_excerpt(question):
+    matches = matching_articles(question)
     if len(matches) != 1:
         return {"found": False, "message": "No single supported guide section matched. Browse the service guide or choose a department manually.", "source": None}
     key, title, _, excerpt = matches[0]
@@ -42,8 +45,8 @@ def guide_html():
     )
     return ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
-            '<title>Service guide · CivicOps AI</title><link rel="stylesheet" href="/static/style.css">'
+            '<title>Service guide · City of Northhaven</title><link rel="stylesheet" href="/static/style.css">'
             '</head><body><a class="skip" href="#main">Skip to content</a>'
             '<main id="main" class="container section"><a href="/">Return to services</a>'
             '<h1>Northhaven service guide</h1><p>Fictional portfolio documentation, not real municipal advice. '
-            f'Guide version: {VERSION}.</p>{sections}</main></body></html>')
+            f'Guide version: {VERSION}. Powered by CivicOps AI.</p>{sections}</main></body></html>')

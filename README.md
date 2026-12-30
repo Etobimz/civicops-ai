@@ -9,6 +9,16 @@ A fictional Canadian municipality's public-service portal and private website op
 
 ## Unreleased
 
+### Ask Haven (December 30, 2026)
+
+**City of Northhaven** is the fictional municipality. **CivicOps AI** is the technology and operations platform. **Haven** is the optional resident assistant. Residents can still browse all six departments, use the request form, read the guide or track a case directly.
+
+Try “My recycling hasn't been collected” → **Missed collection** → enter “Demo Library block” → **Review request**. Check the editable form before submitting. Haven carries the collection type forward and offers a correction. If the material is missing, it asks. Try a permit question to see a path with no location prompt. An existing draft or uncertain retry takes priority over a second draft or a different service card.
+
+Haven uses a guided conversation. The read-only `/api/haven` endpoint checks each question against the published guide and can suggest a department using the existing local classifier. Only matching guide excerpts have citations. Ambiguous guide topics prompt a choice. Explicit emergency and tracking phrases take priority. These rules have limited vocabulary and cannot reliably identify emergencies or answer arbitrary follow-ups. No generative model or paid service runs here.
+
+The browser keeps the conversation in memory. Initial questions go to the server for lookup. Structured replies stay in the tab until handoff. **Clear chat** removes the conversation, including any pending reply, and leaves the separate request form alone. Use fictional details only and keep private references in the tracker.
+
 Activity metrics now store route templates for new API calls and show generic labels for unmatched paths. The dashboard also masks tracking references in older entries. Existing database files may still contain the original historical paths.
 
 ## Start locally
@@ -26,7 +36,12 @@ Open http://127.0.0.1:8000, then Administration to log in. Use fictional informa
 
 ### Resident services and website operations
 
-Use a mix of scenarios across all six departments. The first implementation of structured intake, administrative corrections and workload counts is described below.
+For each change, start with a resident’s own words and compare direct and assisted routes. Verify that a resident can correct a mistake, recover after a failure and recognize the outcome. Follow the same report into the staff queue and back to private tracking when applicable. Record the failure found and the regression test.
+
+Next resident checks, in order:
+- Protect an entered location when a resident changes the department inside the form. Explain incompatible fields and make the change reversible. Service cards and Haven already protect drafts at handoff.
+- Try ambiguous wording, spelling mistakes and interruptions during a follow-up across all six departments. Check whether residents can ask a side question, resume and correct details without starting over. Measure incorrect suggestions separately from questions with no match.
+- On a shared device, verify that a resident can clear sensitive information after tracking and that the next person cannot recover it through navigation. Test with keyboard and screen reader as well as mobile layouts.
 
 1. **Website monitoring.** The notice editor now supports preview, publish, expiry and rollback for one homepage announcement. Fixed public entry-point and asset HTTP scans now record failures and repairs. The scanner now also verifies the service guide, same-page anchors and a bounded set of linked public static assets. Next: scheduled independent uptime checks and cross-page/external link coverage. Keep deployment preparation moving alongside this work.
 2. **Accessible recovery.** Test a missed collection, damaged playground and permit question on real phones, with a keyboard and with a screen reader. Check disconnection before and after saving. Keep entered data and return one reference for each unchanged retry. Evaluate privacy-safe recovery after a reload separately.
@@ -139,4 +154,4 @@ The site scanner discovers all six image paths in the HTML template alongside th
 
 ## Mobile directory-first navigation (December 30, 2026)
 
-Active notices precede the compact hero; the six service cards precede the assistant and guide in both DOM and visual order. Keyboard shortcuts focus the directory, assistant or guide headings. On phones, decorative images sit beside readable card text rather than occupying full-width rows. The browser regression checks a 375px viewport with and without a published notice, heading focus, Tab to the first service card and horizontal overflow. Physical-device and screen-reader checks remain open.
+Active notices precede the compact hero; the six service cards precede Haven in both DOM and visual order. Keyboard shortcuts focus the directory and assistant headings or open the full guide. On phones, decorative images sit beside readable card text rather than occupying full-width rows. The browser regression checks a 375px viewport with and without a published notice, heading focus, Tab to the first service card and horizontal overflow. Physical-device and screen-reader checks remain open.

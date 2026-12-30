@@ -12,7 +12,7 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import make_pipeline
 from site_probe import recent_checks, recent_incidents, validate_origin
-from service_guide import find_excerpt, guide_html
+from service_guide import find_excerpt, guide_html, matching_articles
 
 ROOT = Path(__file__).parent
 DB = os.getenv("CIVIC_DB", str(ROOT / "civic.db"))
@@ -248,6 +248,34 @@ def assistant(data:TextInput):
     category=str(MODEL.classes_[probabilities.argmax()])
     s=next(s for s in SERVICES if s["id"]==category)
     return {"category":category,"message":f"Suggested service: {s['name']}. {s['description']} Please verify the category before submitting.","method":"TF-IDF + logistic regression"}
+
+@app.post("/api/haven")
+def haven(data: TextInput, response: Response):
+    """Read-only first turn. Follow-up choices stay in the current browser tab."""
+    response.headers["Cache-Control"] = "no-store"
+    topics = [article[0] for article in matching_articles(data.text)]
+    # Never treat an explicit emergency or tracking question as a new case.
+    if "emergency" in topics:
+        return {"intent": "emergency", "guide": find_excerpt("emergency")}
+    if "tracking" in topics or re.search(r"\btrack (my |a |an )?(report|complaint|case)\b", data.text, re.I):
+        return {"intent": "tracking", "guide": find_excerpt("tracking reference")}
+    if len(topics) > 1:
+        return {"intent": "clarify", "choices": topics}
+
+    guide = find_excerpt(data.text)
+    if topics:
+        return {"intent": "service", "category": topics[0], "guide": guide}
+
+    # Discard matches driven only by filler words in the small training set.
+    words = set(MODEL[0].build_analyzer()(data.text))
+    signal = words.intersection(MODEL[0].vocabulary_) - {
+        "in", "the", "in the", "was", "not", "was not", "where", "do", "get",
+        "where do", "do get", "needs", "on", "is", "working", "not working",
+    }
+    if not signal:
+        return {"intent": "clarify", "choices": []}
+    return {"intent": "service", "category": assistant(data)["category"], "guide": guide}
+
 
 class NewRequest(BaseModel):
     category:str
