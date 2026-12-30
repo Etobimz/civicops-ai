@@ -1,4 +1,5 @@
 """CivicOps AI: fictional municipal services and website operations demo."""
+import mimetypes
 import os, secrets, sqlite3, time, hmac, hashlib, json, re
 from contextlib import contextmanager
 from pathlib import Path
@@ -110,6 +111,8 @@ EXAMPLES = {
 texts, labels = zip(*[(t, c) for c, ts in EXAMPLES.items() for t in ts])
 MODEL = make_pipeline(TfidfVectorizer(ngram_range=(1,2)), LogisticRegression(max_iter=500)).fit(texts,labels)
 app = FastAPI(title="CivicOps AI", version="0.1.0")
+# Slim container images may lack the OS media type table for WebP.
+mimetypes.add_type("image/webp", ".webp")
 app.mount("/static", StaticFiles(directory=ROOT/"static"), name="static")
 
 @contextmanager
