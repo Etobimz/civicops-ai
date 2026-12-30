@@ -20,6 +20,8 @@ ADMIN_PASSWORD = os.getenv("CIVIC_ADMIN_PASSWORD", "")
 DISPOSABLE_DEMO = os.getenv("CIVIC_DISPOSABLE_DEMO") == "1"
 DEMO_REQUEST_LIMIT = 500
 DEMO_METRIC_LIMIT = 5000
+DEMO_SUBMISSION_LIMIT = 10
+DEMO_SUBMISSION_WINDOW = 300
 SESSION_SECONDS = 3600
 LOGIN_WINDOW = 300
 MAX_FAILURES = 5
@@ -137,6 +139,7 @@ def db():
         con.execute("CREATE TABLE IF NOT EXISTS metrics (id INTEGER PRIMARY KEY, path TEXT, status INTEGER, ms REAL, created TEXT)")
         con.execute("CREATE TABLE IF NOT EXISTS account_sessions (token_hash BLOB PRIMARY KEY, username TEXT NOT NULL, binding BLOB NOT NULL, expires INTEGER NOT NULL)")
         con.execute("CREATE TABLE IF NOT EXISTS login_limits (client BLOB PRIMARY KEY, failures INTEGER NOT NULL, until INTEGER NOT NULL)")
+        con.execute("CREATE TABLE IF NOT EXISTS submission_limits (client BLOB PRIMARY KEY, accepted INTEGER NOT NULL, until INTEGER NOT NULL)")
         con.execute("""CREATE TABLE IF NOT EXISTS notice_versions (
             id INTEGER PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL,
             expires_at INTEGER NOT NULL, actor TEXT NOT NULL, created TEXT NOT NULL)""")
@@ -298,6 +301,20 @@ def create(data:NewRequest, request: Request):
         # remains recoverable when the demo fills up.
         if DISPOSABLE_DEMO and con.execute("SELECT COUNT(*) FROM requests").fetchone()[0] >= DEMO_REQUEST_LIMIT:
             raise HTTPException(503, "This fictional demo is full. Your details are still available; try again after the operator resets it.")
+        if DISPOSABLE_DEMO:
+            # Count only new accepted reports, not lost-response replays or invalid input.
+            # Use the trusted ASGI peer address; never trust arbitrary forwarded headers.
+            host = request.client.host if request.client else "unknown"
+            client = hmac.digest(ADMIN_PASSWORD.encode(), b"submission:" + host.encode(), "sha256")
+            current = int(time.time())
+            con.execute("DELETE FROM submission_limits WHERE until<=?", (current,))
+            limit = con.execute("SELECT accepted,until FROM submission_limits WHERE client=?", (client,)).fetchone()
+            if limit and limit["accepted"] >= DEMO_SUBMISSION_LIMIT:
+                raise HTTPException(429, "Too many new demo reports. Your details are still available; try again in a few minutes.",
+                                    headers={"Retry-After": str(limit["until"] - current)})
+            con.execute("""INSERT INTO submission_limits VALUES (?,1,?)
+                ON CONFLICT(client) DO UPDATE SET accepted=accepted+1""",
+                (client,current+DEMO_SUBMISSION_WINDOW))
         rid = secrets.token_urlsafe(14)
         con.execute("INSERT INTO requests VALUES (?,?,?,?,?)",
                     (rid, data.category, description, "Submitted", now()))
