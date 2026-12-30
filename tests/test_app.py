@@ -48,6 +48,15 @@ class CivicTests(unittest.TestCase):
         activity = self.client.get("/api/admin/metrics").json()["recent"]
         self.assertEqual(activity[0]["path"], "/api/admin/requests/{rid}")
         self.assertFalse(any(rid in row["path"] for row in activity))
+    def test_service_photos_are_webp(self):
+        for service in self.client.get("/api/services").json():
+            with self.subTest(department=service["id"]):
+                photo = self.client.get(f"/static/services/{service['id']}.webp")
+                self.assertEqual(photo.status_code, 200)
+                self.assertEqual(photo.headers["content-type"], "image/webp")
+                self.assertEqual(photo.content[:4], b"RIFF")
+                self.assertEqual(photo.content[8:12], b"WEBP")
+
     def test_home(self):
         self.assertIn("CivicOps AI",self.client.get("/").text)
 
