@@ -9,7 +9,7 @@ let queueSnapshot = null;
 function clearAdmin(message = '') {
     adminView++;
     clearTimeout(expiryTimer);
-    for (const id of ['#stats', '#workload-table', '#admin-requests', '#activity', '#login-result', '#account-scope', '#page-status', '#queue-result', '#notice-editor', '#notice-result', '#site-checks-content']) {
+    for (const id of ['#stats', '#workload-table', '#admin-requests', '#activity', '#login-result', '#account-scope', '#page-status', '#queue-result', '#notice-editor', '#notice-result', '#site-checks-content', '#site-incidents']) {
         $(id).replaceChildren();
     }
     currentBefore = nextBefore = queueSnapshot = null;
@@ -337,6 +337,7 @@ async function loadAdmin(before = null, history = [], snapshot = null) {
     $('#operations-metrics').classList.toggle('hidden', !isAdmin);
     $('#site-checks').classList.toggle('hidden', !isAdmin);
     $('#site-checks-content').replaceChildren();
+    $('#site-incidents').replaceChildren();
     $('#workload').classList.toggle('hidden', !isAdmin);
     $('#notice-admin').classList.toggle('hidden', !isAdmin);
     $('#notice-editor').replaceChildren();
@@ -350,6 +351,20 @@ async function loadAdmin(before = null, history = [], snapshot = null) {
             checkPanel.append(node('p','Last scan: '+new Date(checks.checked_at).toLocaleString()+' · '+checks.origin));
             checkPanel.append(table(['Public path','HTTP','Latency','Outcome'],checks.results.map(row=>[
                 row.path, row.status ?? '—', row.elapsed_ms+' ms', row.repaired ? 'Repaired on latest check' : row.outcome.replaceAll('_',' ')
+            ])));
+        }
+        const incidentPanel = $('#site-incidents');
+        for (const [key, label] of [['open','Open incidents'],['resolved','Resolved incidents']]) {
+            const rows = m.site_incidents[key];
+            incidentPanel.append(node('h4', label + ' (' + rows.length + ')'));
+            if (!rows.length) {
+                incidentPanel.append(node('p','None recorded.'));
+                continue;
+            }
+            incidentPanel.append(table(['Public path','First failure','Failed checks','Alert recipient','Failure captured','Recovery captured'],rows.map(row=>[
+                row.path, new Date(row.opened_at).toLocaleString() + ' · ' + row.first_outcome.replaceAll('_',' '),
+                row.failure_count, row.recipient, new Date(row.failure_alert_at).toLocaleString(),
+                row.recovery_alert_at ? new Date(row.recovery_alert_at).toLocaleString() : 'Awaiting repair'
             ])));
         }
         const byDepartment = new Map(m.workload.map(row => [row.category, row]));

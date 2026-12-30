@@ -98,6 +98,62 @@ def ensure_schema(con):
         run_id INTEGER NOT NULL REFERENCES site_probe_runs(id) ON DELETE CASCADE,
         path TEXT NOT NULL, status INTEGER, elapsed_ms REAL NOT NULL,
         outcome TEXT NOT NULL, PRIMARY KEY(run_id, path))""")
+    con.execute("""CREATE TABLE IF NOT EXISTS site_incidents (
+        id INTEGER PRIMARY KEY, origin TEXT NOT NULL, path TEXT NOT NULL,
+        opened_at TEXT NOT NULL, last_checked_at TEXT NOT NULL,
+        resolved_at TEXT, first_outcome TEXT NOT NULL, failure_count INTEGER NOT NULL)""")
+    con.execute("""CREATE UNIQUE INDEX IF NOT EXISTS site_incidents_one_open
+        ON site_incidents(origin,path) WHERE resolved_at IS NULL""")
+    con.execute("""CREATE TABLE IF NOT EXISTS site_incident_alerts (
+        incident_id INTEGER NOT NULL REFERENCES site_incidents(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK(kind IN ('failure','recovery')),
+        recipient TEXT NOT NULL, captured_at TEXT NOT NULL,
+        PRIMARY KEY(incident_id,kind))""")
+
+
+def record_incidents(con, origin, checked_at, results):
+    """Capture transitions atomically with the scan; no external delivery."""
+    for path, _, _, outcome in results:
+        active = con.execute(
+            "SELECT id FROM site_incidents WHERE origin=? AND path=? AND resolved_at IS NULL",
+            (origin, path)).fetchone()
+        if outcome != "ok":
+            if active:
+                con.execute("""UPDATE site_incidents SET last_checked_at=?,
+                    failure_count=failure_count+1 WHERE id=?""", (checked_at, active[0]))
+            else:
+                incident = con.execute("""INSERT INTO site_incidents
+                    (origin,path,opened_at,last_checked_at,first_outcome,failure_count)
+                    VALUES (?,?,?,?,?,1)""", (origin,path,checked_at,checked_at,outcome)).lastrowid
+                con.execute("INSERT INTO site_incident_alerts VALUES (?,'failure','admin',?)",
+                            (incident,checked_at))
+        elif active:
+            con.execute("""UPDATE site_incidents SET resolved_at=?,last_checked_at=?
+                WHERE id=?""", (checked_at,checked_at,active[0]))
+            con.execute("INSERT INTO site_incident_alerts VALUES (?,'recovery','admin',?)",
+                        (active[0],checked_at))
+    # Keep unresolved incidents; retain the latest 100 resolved ones.
+    con.execute("""DELETE FROM site_incidents WHERE resolved_at IS NOT NULL AND id NOT IN
+        (SELECT id FROM site_incidents WHERE resolved_at IS NOT NULL ORDER BY resolved_at DESC,id DESC LIMIT 100)""")
+
+
+def recent_incidents(con):
+    ensure_schema(con)
+    origin = con.execute("SELECT origin FROM site_probe_runs ORDER BY id DESC LIMIT 1").fetchone()
+    if not origin:
+        return {"open": [], "resolved": []}
+    rows = con.execute("""SELECT i.*, f.recipient,
+        f.captured_at AS failure_alert_at, r.captured_at AS recovery_alert_at
+        FROM site_incidents i
+        JOIN site_incident_alerts f ON f.incident_id=i.id AND f.kind='failure'
+        LEFT JOIN site_incident_alerts r ON r.incident_id=i.id AND r.kind='recovery'
+        WHERE i.origin=? ORDER BY i.id DESC""", (origin[0],))
+    result = {"open": [], "resolved": []}
+    for row in rows:
+        item = dict(row)
+        result["resolved" if item["resolved_at"] else "open"].append(item)
+    return result
+
 
 
 def check(client, origin, path, media, discovered=None):
@@ -154,10 +210,12 @@ def scan(origin, database):
         con.execute("PRAGMA foreign_keys=ON")
         with con:
             ensure_schema(con)
+            checked_at = datetime.now(timezone.utc).isoformat()
             run = con.execute("INSERT INTO site_probe_runs(origin,checked_at) VALUES (?,?)",
-                (origin, datetime.now(timezone.utc).isoformat())).lastrowid
+                (origin, checked_at)).lastrowid
             con.executemany("INSERT INTO site_probe_results VALUES (?,?,?,?,?)",
                 [(run, *row) for row in results])
+            record_incidents(con, origin, checked_at, results)
             con.execute("DELETE FROM site_probe_runs WHERE id NOT IN "
                         "(SELECT id FROM site_probe_runs ORDER BY id DESC LIMIT 50)")
     finally:

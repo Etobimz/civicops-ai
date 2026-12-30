@@ -115,6 +115,10 @@ A draft `render.yaml` defines one free Docker web service, no paid resources, no
 
 Reference: https://render.com/docs/free and https://render.com/docs/blueprint-spec .
 
+## Monitoring incident lifecycle (December 30, 2026)
+
+Each operator scan records one open incident per failing public path and trusted origin. Repeated failures increment the incident's count, not its alert count. A successful check resolves that incident and captures one recovery alert. Both transitions are stored atomically with the scan and visible to the administrator; the local recipient is the configured administrator username `admin`. No email, webhook or external delivery occurs. Resolved history retains the latest 100 incidents; open incidents are not removed by retention. Removing an asset from the page does not prove it was repaired: an unobserved path stays open. The history starts with scans after this update; older scans are not retroactively converted. The test fixture returns HTTP 404 twice for the Parks service image, restores it, then checks that only one failure and one recovery were captured and staff cannot read them. Independent scheduled public checks remain a deployment follow-up.
+
 ## Fictional service-guide lookup (December 29, 2026)
 
 Residents can browse /guide or request a published excerpt on the Services page. The lookup matches normalized topic phrases against eight versioned fictional sections, returns verbatim text with a direct section link, and abstains on zero or multiple topic matches. This is conservative extractive retrieval, not a generative LLM or comprehensive municipal policy search. Try "blocked storm drain" or "missed collection"; verify the linked source. Try an unrelated or mixed-topic question and expect a fallback. No real fees, dates or personal data. Tests verify all section links and mobile Chromium lookup. Follow-ups: broader paraphrase evaluation, actual assistive technology checks, and more source documents when needed.

@@ -19,6 +19,8 @@ class ProbeHandler(BaseHTTPRequestHandler):
     broken_anchor = False
     unsafe_link = False
     broken_asset = False
+    photo_link = False
+    broken_photo = False
     seen = []
 
     def log_message(self, *args):
@@ -31,6 +33,8 @@ class ProbeHandler(BaseHTTPRequestHandler):
             homepage += '<a href="#'+('missing' if self.broken_anchor else 'main')+'">Jump</a>'
             homepage += '<link rel="stylesheet" href="/static/guide.css">'
             homepage += '<a href="https://external.invalid/not-checked">External</a>'
+        if self.photo_link:
+            homepage += '<img src="/static/services/parks.webp" alt="">'
         if self.unsafe_link:
             homepage += '<a href="/api/requests/fictional-private-reference">Unsafe</a>'
         homepage += '</html>'
@@ -38,6 +42,7 @@ class ProbeHandler(BaseHTTPRequestHandler):
             "/": ("text/html", homepage.encode()),
             "/guide": ("text/html", b"<html>CivicOps AI guide</html>"),
             "/static/guide.css": ("text/css", b"body{}"),
+            "/static/services/parks.webp": ("image/webp", b"fictional HTTP fixture"),
             "/static/style.css": ("text/css", b"body{}"),
             "/static/app.js": ("text/javascript", b"console.log(1)"),
             "/api/health": ("application/json", b'{"status":"ok","database":"ok"}'),
@@ -49,7 +54,8 @@ class ProbeHandler(BaseHTTPRequestHandler):
             return
         media, body = payloads[self.path]
         broken = ((self.broken and self.path == "/static/app.js") or
-                  (self.broken_asset and self.path == "/static/guide.css"))
+                  (self.broken_asset and self.path == "/static/guide.css") or
+                  (self.broken_photo and self.path == "/static/services/parks.webp"))
         self.send_response(404 if broken else 200)
         self.send_header("Content-Type", media)
         self.end_headers()
@@ -130,6 +136,49 @@ class OperationsTests(unittest.TestCase):
                 server.shutdown()
                 server.server_close()
                 thread.join()
+
+    def test_photo_incident_deduplicates_alerts_and_recovers(self):
+        with tempfile.TemporaryDirectory() as folder:
+            database = str(Path(folder) / "incidents.db")
+            with patch("app.DB", database):
+                admin, staff = TestClient(app), TestClient(app)
+                self.assertEqual(admin.post("/api/admin/login", json={"password":"test-password"}).status_code, 200)
+                self.assertEqual(staff.post("/api/admin/login", json={"username":"roads-clerk","password":"roads-test"}).status_code, 200)
+                server = ThreadingHTTPServer(("127.0.0.1", 0), ProbeHandler)
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                origin = f"http://127.0.0.1:{server.server_port}"
+                photo = "/static/services/parks.webp"
+                try:
+                    ProbeHandler.broken = False
+                    ProbeHandler.photo_link = ProbeHandler.broken_photo = True
+                    for _ in range(2):
+                        rows = {r[0]: r[3] for r in scan(origin, database)}
+                        self.assertEqual(rows[photo], "http_error")
+                    incidents = admin.get("/api/admin/metrics").json()["site_incidents"]
+                    self.assertEqual(len(incidents["open"]), 1)
+                    self.assertEqual(incidents["resolved"], [])
+                    active = incidents["open"][0]
+                    self.assertEqual((active["path"], active["failure_count"], active["recipient"]), (photo, 2, "admin"))
+                    self.assertIsNotNone(active["failure_alert_at"])
+                    self.assertIsNone(active["recovery_alert_at"])
+                    self.assertEqual(staff.get("/api/admin/metrics").status_code, 403)
+                    ProbeHandler.broken_photo = False
+                    for _ in range(2):
+                        self.assertTrue(all(r[3] == "ok" for r in scan(origin, database)))
+                    incidents = admin.get("/api/admin/metrics").json()["site_incidents"]
+                    self.assertEqual(incidents["open"], [])
+                    self.assertEqual(len(incidents["resolved"]), 1)
+                    self.assertEqual(incidents["resolved"][0]["id"], active["id"])
+                    self.assertIsNotNone(incidents["resolved"][0]["recovery_alert_at"])
+                    with sqlite3.connect(database) as con:
+                        self.assertEqual(con.execute("SELECT kind,recipient FROM site_incident_alerts ORDER BY kind").fetchall(),
+                                         [("failure","admin"),("recovery","admin")])
+                finally:
+                    ProbeHandler.photo_link = ProbeHandler.broken_photo = False
+                    server.shutdown()
+                    server.server_close()
+                    thread.join()
 
     def test_backup_restore_tracking_and_no_overwrite(self):
         with tempfile.TemporaryDirectory() as folder:
