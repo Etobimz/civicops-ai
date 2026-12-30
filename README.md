@@ -9,6 +9,10 @@ A fictional Canadian municipality's public-service portal and private website op
 
 ## Unreleased
 
+### Everyday questions and tracking privacy (December 30, 2026)
+
+“What happened to my report?” leads to private tracking. “What day do they take the bins out?” links to the collection guide and explains that the demo has no real dates. The browser warns about likely pasted tracking codes before displaying them in the conversation or sending a lookup. This heuristic can miss unusual codes and flag similar text. Use the separate tracker and fictional data only.
+
 ### Ask Haven (December 30, 2026)
 
 **City of Northhaven** is the fictional municipality. **CivicOps AI** is the technology and operations platform. **Haven** is the optional resident assistant. Residents can still browse all six departments, use the request form, read the guide or track a case directly.

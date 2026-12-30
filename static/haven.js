@@ -211,6 +211,18 @@
         event.preventDefault();
         if (send.disabled) return;
         const text = input.value.trim();
+        // Current receipts are 14 bytes encoded as 19 URL-safe characters.
+        // Intercept likely pasted codes before echoing or sending anything.
+        const tokens = text.match(/[A-Za-z0-9_-]+/g) || [];
+        if (tokens.some(token => token.length === 19 && (text === token || /[0-9_-]/.test(token)
+            || (/[A-Z]/.test(token) && /[a-z]/.test(token))
+            || /^(track|reference|code)\b/i.test(text)))) {
+            input.value = '';
+            input.removeAttribute('aria-invalid');
+            status.textContent = 'That looks like a private reference. Use Track a request below. Your message was not sent.';
+            input.focus();
+            return;
+        }
         if (stage === 'question' && /^(hello|hey|hi)[!. ]*$/i.test(text)) {
             say(text, 'You');
             input.value = '';
