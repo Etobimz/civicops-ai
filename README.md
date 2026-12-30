@@ -128,3 +128,7 @@ The operator scan now includes /guide and inspects the two shipped public HTML p
 Each department has an original AI-generated scene of fictional Northhaven. The six local WebP files in `static/services/` load lazily. Each button keeps its text and works without the image. The images are decorative, so their empty alt text avoids repeating the department name to screen readers.
 
 The site scanner discovers all six image paths in the HTML template alongside the seven fixed routes. The browser test decodes every image at a phone viewport and checks keyboard selection. For a manual fallback check, block one image request, reload the homepage and open that department from its text.
+
+## Mobile directory-first navigation (December 30, 2026)
+
+Active notices precede the compact hero; the six service cards precede the assistant and guide in both DOM and visual order. Keyboard shortcuts focus the directory, assistant or guide headings. On phones, decorative images sit beside readable card text rather than occupying full-width rows. The browser regression checks a 375px viewport with and without a published notice, heading focus, Tab to the first service card and horizontal overflow. Physical-device and screen-reader checks remain open.
