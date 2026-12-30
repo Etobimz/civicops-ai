@@ -62,6 +62,10 @@ The public form now disables simultaneous submits and reuses a random idempotenc
 
 Submission and tracking responses are marked no-store. The tracking screen has a Clear private reference action that also removes the earlier receipt and ignores stale tracking responses. This does not erase browser history, external logs or server records.
 
+## Disposable demo submission abuse limit (December 30, 2026)
+
+Disposable mode allows 10 new accepted reports per client in a five-minute window. Invalid submissions do not consume the quota, and an exact retry of a saved receipt is checked before rate and capacity limits, so it still recovers the original reference. Changed payloads with the same key still conflict. The SQLite write transaction makes quota consumption atomic with the report. Only a keyed digest of the trusted peer address is stored; expired rows are pruned on subsequent accepted submissions and excluded from backup copies. No raw addresses are stored by this limiter. A 429 includes Retry-After. The existing form retains the entered fields and key after errors. Shared proxies may share a quota unless trusted proxy configuration is verified; this is a demo storage-abuse guard, not full DDoS protection.
+
 ## Case ownership and concurrent edits (December 25, 2026)
 Staff can claim an unassigned request in their department, update its status, and release their own case. Administrators can assign or reassign any case to a configured staff account in the same department, clear ownership, or update status. Residents still see only the public status, not staff names or revision numbers. Existing requests start unassigned at revision 0; the separate workflow table is created automatically.
 

@@ -23,7 +23,7 @@ def copy_database(source, destination):
                     raise ValueError("Not a CivicOps database.")
                 with dst:
                     # Operational credentials and login lockouts must not be restored.
-                    for table in ("account_sessions", "admin_sessions", "login_limits"):
+                    for table in ("account_sessions", "admin_sessions", "login_limits", "submission_limits"):
                         if table in tables:
                             dst.execute("DELETE FROM " + table)
                 if dst.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
