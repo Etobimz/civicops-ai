@@ -60,4 +60,6 @@ def guide_html():
             '</head><body><a class="skip" href="#main">Skip to content</a>'
             '<main id="main" class="container section"><a href="/">Return to services</a>'
             '<h1>Northhaven service guide</h1><p>Fictional portfolio documentation, not real municipal advice. '
-            f'Guide version: {VERSION}. Powered by CivicOps AI.</p>{sections}</main></body></html>')
+            f'Guide version: {VERSION}. Powered by CivicOps AI.</p>{sections}</main>'
+            '<a class="haven-bubble" href="/#service-assistant" aria-label="Ask Haven"><span>Ask Haven</span></a>'
+            '</body></html>')

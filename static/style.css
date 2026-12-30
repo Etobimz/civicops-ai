@@ -74,38 +74,79 @@ input,textarea,select{width:100%;padding:12px;border:1px solid #aebfc6;border-ra
   .service b {padding-top:3px}
 }
 
-/* The city is the public identity. Haven is an optional guided conversation. */
-.haven {max-width:780px;margin:0 auto;border:1px solid var(--line);border-radius:20px;background:white;overflow:hidden;box-shadow:0 10px 30px #173b490a}
-.haven-header {display:flex;align-items:center;gap:14px;padding:20px 26px;background:var(--navy);color:white}
-.haven-header h2 {line-height:1.15;margin:0 0 3px}
-.haven-header small {color:#c5e2de}
-.haven-mark {display:grid;place-items:center;color:var(--navy);background:#bcecdc;font-size:23px;font-weight:750;border-radius:50% 50% 50% 15%;width:46px;height:46px;flex:none}
+/* A persistent entry point across views. Leave room to scroll controls clear of it. */
+:root {
+    --haven-edge:clamp(14px,2vw,26px);
+    --haven-bottom:calc(var(--haven-edge) + env(safe-area-inset-bottom,0px));
+    scroll-padding-bottom:calc(76px + var(--haven-bottom));
+}
+body:has(.haven-bubble) {padding-bottom:calc(66px + var(--haven-bottom))}
+.haven-bubble {
+    position:fixed;z-index:10;right:var(--haven-edge);bottom:var(--haven-bottom);
+    display:grid;place-items:center;border:2px solid white;border-radius:50%;padding:0;
+    width:64px;height:64px;background:var(--teal);color:white;
+    box-shadow:0 5px 20px #092d4052,0 2px 5px #092d4020;cursor:pointer;
+}
+.haven-bubble::before {
+    content:"";width:32px;height:26px;border-radius:14px 14px 14px 3px;
+    background:radial-gradient(circle at 25% 50%,currentColor 2px,transparent 2.4px),
+        radial-gradient(circle,currentColor 2px,transparent 2.4px),
+        radial-gradient(circle at 75% 50%,currentColor 2px,transparent 2.4px) white;
+    color:var(--teal);
+}
+.haven-bubble span {
+    position:absolute;right:calc(100% + 10px);border:1px solid var(--line);border-radius:24px;
+    background:white;color:var(--navy);padding:7px 14px;font-size:15px;font-weight:700;
+    box-shadow:0 4px 14px #173b4921;white-space:nowrap;
+}
+.haven-bubble:is(:hover,:focus-visible) {background:var(--navy)}
+html:has(.haven[open]) {overflow:hidden}
+body:has(.haven[open]) .haven-bubble {opacity:0;pointer-events:none}
+.haven {
+    position:fixed;inset:auto var(--haven-edge) calc(var(--haven-bottom) + var(--keyboard,0px)) auto;
+    margin:0;padding:0;border:none;border-radius:20px;color:var(--ink);background:white;
+    width:min(424px,100% - 2 * var(--haven-edge));max-width:none;max-height:none;
+    height:min(620px,var(--visible-height,100dvh) - var(--haven-bottom) - var(--haven-edge));
+    overflow:hidden;box-shadow:0 16px 60px #092d4042,0 2px 8px #092d4026;
+}
+.haven[open] {display:flex;flex-direction:column}
+.haven::backdrop {background:#092d402b}
+.haven-header {display:flex;align-items:center;gap:10px;padding:14px 12px 14px 18px;background:var(--navy);color:white;border:none}
+.haven-header h2 {font-size:20px;line-height:1.15;margin:0}
+.haven-header small {display:block;font-size:12px;color:#c5e2de}
+.haven-mark {display:grid;place-items:center;color:var(--navy);background:#bcecdc;font-size:20px;font-weight:750;border-radius:50% 50% 50% 15%;width:38px;height:38px;flex:none}
 .haven-header button,.haven-links button {border:0;padding:6px;background:none;text-decoration:underline;text-underline-offset:3px;color:inherit}
-.haven-header button {margin-left:auto;font-size:14px;white-space:nowrap}
-.haven-body {padding:20px 26px}
-.haven-note {font-size:14px;color:var(--muted);margin-bottom:12px}
-#haven-log {overflow-y:auto;max-height:clamp(210px,43vh,390px);padding:4px}
+#haven-clear {margin-left:auto;font-size:13px;white-space:nowrap;min-height:40px}
+#haven-close {display:grid;place-items:center;width:40px;height:40px;flex:none;border-radius:50%;background:#ffffff19}
+#haven-close:hover {background:#ffffff35}
+.haven-body {display:flex;flex-direction:column;min-height:0;flex:1;padding:14px 16px 10px;overflow-y:auto;overscroll-behavior:contain}
+.haven-note {font-size:13px;color:var(--muted);margin-bottom:8px}
+#haven-log {flex:1;overflow-y:auto;min-height:120px;padding:4px}
+#haven-log:has(.turn:only-child) {flex:0 0 auto;min-height:0}
 #haven-log:focus-visible {outline:3px solid #e2a144}
-.turn {background:#eff5f6;padding:12px 16px;max-width:90%;width:fit-content;border-radius:14px 14px 14px 3px;margin:0 0 10px;white-space:pre-line;overflow-wrap:anywhere}
+.turn {background:#eff5f6;padding:10px 14px;max-width:94%;width:fit-content;border-radius:14px 14px 14px 3px;margin:0 0 10px;white-space:pre-line;overflow-wrap:anywhere;font-size:15px}
 .turn strong {display:block;font-size:13px;color:var(--teal);margin-bottom:3px}
 .turn a {display:block;font-size:14px;margin-top:8px;color:var(--teal);text-underline-offset:3px}
 .resident {margin-left:auto;background:#dcf4ea;border-radius:14px 14px 3px 14px}
-#haven-actions {display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 20px}
-#haven-actions button {font-size:14px;color:var(--teal);border-color:#98c3bc;border-radius:24px;padding:10px 15px}
+#haven-actions {display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 12px}
+#haven-actions button {font-size:14px;color:var(--teal);border-color:#98c3bc;border-radius:24px;padding:9px 12px}
 #haven-actions button:hover {background:#edf9f5}
-#assistant-form {display:flex;gap:8px}
+#assistant-form {display:flex;gap:8px;margin-top:auto}
 #ask {min-width:0}
-#haven-status {margin:6px 0;color:#8b361a}
-.haven-links {display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;color:var(--teal);font-size:14px;margin-top:12px}
+#haven-status {margin:6px 0 0;color:#8b361a;font-size:14px}
+.haven-links {display:flex;gap:4px;align-items:center;justify-content:space-between;flex-wrap:wrap;color:var(--teal);font-size:14px}
 @media(max-width:760px) {
     .brand {font-size:21px}
-    #home .section[aria-labelledby="service-assistant"] {padding-inline:12px}
-    .haven-header,.haven-body {padding:14px}
-    .haven-header {gap:8px}
-    .haven-header h2 {font-size:20px}
-    .haven-header small {font-size:12px;display:block}
-    .haven-mark {width:34px;height:34px;font-size:18px}
-    .turn {max-width:96%;padding:10px 12px;font-size:15px}
-    .haven-links {gap:4px}
-    #haven-actions button {padding:9px 12px}
+    .haven-bubble {width:56px;height:56px}
+    .haven-bubble span {display:none}
+}
+@media(max-width:480px), (max-height:520px) {
+    .haven {--haven-edge:6px;--haven-bottom:calc(6px + env(safe-area-inset-bottom,0px));border-radius:16px}
+    .haven-header {gap:6px;padding:10px 12px}
+    .haven-header small {display:none}
+    .haven-body {padding:10px 12px 6px}
+    .turn {max-width:96%}
+}
+@media(max-height:500px) {
+    .haven-header {padding-block:4px}
 }

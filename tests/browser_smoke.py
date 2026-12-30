@@ -22,10 +22,15 @@ ROOT = Path(__file__).resolve().parents[1]
 def check_home_order(page, notice=False):
     expect(page.locator("#services .service")).to_have_count(6)
     expect(page.locator("#public-notice")).to_be_visible() if notice else expect(page.locator("#public-notice")).to_be_hidden()
-    assert page.evaluate("""() => {
-        const top = s => document.querySelector(s).getBoundingClientRect().top;
-        return top('#services') < top('#assistant-form');
-    }""")
+    bubble = page.get_by_role("button", name="Ask Haven", exact=True)
+    expect(bubble).to_have_attribute("aria-expanded", "false")
+    expect(page.locator("#haven-panel")).to_be_hidden()
+    position = bubble.bounding_box()
+    page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+    assert page.evaluate("scrollY > 0")
+    assert bubble.bounding_box() == position
+    assert position["x"] > 280 and position["y"] > 700
+    page.evaluate("window.scrollTo(0, 0)")
     if notice:
         assert page.evaluate("document.querySelector('#public-notice').getBoundingClientRect().top < document.querySelector('#services').getBoundingClientRect().top")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -36,8 +41,11 @@ def check_home_order(page, notice=False):
     expect(page.locator("#service-directory")).to_be_focused()
     page.keyboard.press("Tab")
     expect(page.locator("#services .service").first).to_be_focused()
-    page.get_by_role("link", name="Ask Haven", exact=True).press("Enter")
-    expect(page.locator("#service-assistant")).to_be_focused()
+    bubble.press("Enter")
+    expect(page.get_by_role("dialog", name="Ask Haven")).to_be_visible()
+    expect(page.locator("#ask")).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(bubble).to_be_focused()
     expect(page.get_by_role("link", name="Read the service guide", exact=True)).to_have_attribute("href","/guide")
 
 
@@ -49,14 +57,23 @@ def verify_haven(page, resident, url):
     def choose(label):
         page.locator("#haven-actions").get_by_role("button", name=label, exact=True).click()
 
-    page.get_by_role("link",name="Ask Haven",exact=True).click()
+    bubble = page.get_by_role("button", name="Ask Haven", exact=True)
+    bubble.click()
     ask("How do I report a blocked storm drain?")
     expect(log).to_contain_text("Water and drainage")
     expect(log.locator("a")).to_have_attribute("href", "/guide#water")
     source = resident.new_page()
     source.goto(url+"/guide#water")
     expect(source.locator("#water")).to_contain_text("fictional intersection")
+    source.get_by_role("link", name="Ask Haven").click()
+    expect(source.locator("#haven-panel")).to_be_visible()
     source.close()
+    page.locator("#ask").fill("Unsent question")
+    page.get_by_role("button", name="Close Haven").click()
+    page.locator("nav [data-view=track]").click()
+    bubble.click()
+    expect(page.locator("#ask")).to_have_value("Unsent question")
+    expect(log.locator("a")).to_have_attribute("href", "/guide#water")
     ask("What is the moon made of?")
     expect(log).to_contain_text("narrow that down")
     page.locator("#haven-clear").click()
@@ -79,11 +96,15 @@ def verify_haven(page, resident, url):
     expect(page.locator("#incident-location")).to_have_value("Demo Library block")
     expect(page.locator("#description")).to_have_value("My recycling hasn't been collected")
     expect(page.locator("#request-result")).to_contain_text("Draft from Haven")
+    bubble.click()
+    page.keyboard.press("Escape")
+    expect(page.locator("#incident-location")).to_have_value("Demo Library block")
     page.get_by_role("button", name="Services", exact=True).click()
     page.get_by_role("button", name=re.compile("Roads & sidewalks")).click()
     expect(page.locator("#category")).to_have_value("waste")
     expect(page.locator("#incident-location")).to_have_value("Demo Library block")
     page.get_by_role("button", name="Services", exact=True).click()
+    bubble.click()
     ask("A broken swing at the playground")
     choose("Damaged playground")
     ask("Fictional park")
@@ -92,6 +113,7 @@ def verify_haven(page, resident, url):
     expect(page.locator("#description")).to_have_value("My recycling hasn't been collected")
     expect(page.locator("#incident-location")).to_have_value("Demo Library block")
     page.get_by_role("button", name="Services", exact=True).click()
+    bubble.click()
     page.locator("#haven-clear").click()
     code = "Example_1234567890A"
     lookups = []

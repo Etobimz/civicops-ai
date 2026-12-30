@@ -9,6 +9,10 @@ A fictional Canadian municipality's public-service portal and private website op
 
 ## Unreleased
 
+### Floating Haven chat (December 30, 2026)
+
+Open the round chat bubble at the lower right from any portal view. Close it with ×, Escape or a click outside. Reopening in the same tab restores the conversation and unsent message while you move between portal views. **Clear chat** starts over. Reloading the page discards chat. The standalone guide links to the portal with Haven open at `/#service-assistant`. The guide and other tabs do not share chat history.
+
 ### Everyday questions and tracking privacy (December 30, 2026)
 
 “What happened to my report?” leads to private tracking. “What day do they take the bins out?” links to the collection guide and explains that the demo has no real dates. The browser warns about likely pasted tracking codes before displaying them in the conversation or sending a lookup. This heuristic can miss unusual codes and flag similar text. Use the separate tracker and fictional data only.
@@ -158,4 +162,4 @@ The site scanner discovers all six image paths in the HTML template alongside th
 
 ## Mobile directory-first navigation (December 30, 2026)
 
-Active notices precede the compact hero; the six service cards precede Haven in both DOM and visual order. Keyboard shortcuts focus the directory and assistant headings or open the full guide. On phones, decorative images sit beside readable card text rather than occupying full-width rows. The browser regression checks a 375px viewport with and without a published notice, heading focus, Tab to the first service card and horizontal overflow. Physical-device and screen-reader checks remain open.
+Active notices precede the compact hero; the six service cards follow it. Keyboard shortcuts focus the directory or open the full guide. Haven now floats independently of the page layout. On phones, decorative images sit beside readable card text rather than occupying full-width rows. The browser regression checks a 375px viewport with and without a published notice, heading focus, Tab to the first service card and horizontal overflow. Physical-device and screen-reader checks remain open.
