@@ -57,3 +57,21 @@ class GuideTests(unittest.TestCase):
         self.assertEqual(ask("Track my request about a pothole")["intent"],"tracking")
         self.assertEqual(ask("Emergency water leak")["intent"],"emergency")
         self.assertEqual(client.post("/api/haven",json={"text":"x"*501}).status_code,422)
+
+    def test_haven_recognizes_everyday_questions_without_inventing_dates(self):
+        client = TestClient(app)
+        for text in ("What happened to my report?", "Any updates on my streetlight complaint?",
+                     "What's the status of our missed collection request?"):
+            with self.subTest(text=text):
+                result = client.post("/api/haven", json={"text": text}).json()
+                self.assertEqual(result["intent"], "tracking")
+                self.assertEqual(result["guide"]["source"]["url"], "/guide#tracking")
+        for text in ("What day do they take the bins out?", "When is recycling picked up?"):
+            result = client.post("/api/haven", json={"text": text}).json()
+            self.assertEqual(result["category"], "waste")
+            self.assertIn("no actual collection dates", result["guide"]["message"])
+        for text in ("What happened to my bin?", "When does the park open?", "I want to report a pothole"):
+            result = client.post("/api/haven", json={"text": text}).json()
+            self.assertNotEqual(result["intent"], "tracking")
+            source = result.get("guide", {}).get("source") or {}
+            self.assertNotEqual(source.get("url"), "/guide#waste")

@@ -93,7 +93,20 @@ def verify_haven(page, resident, url):
     expect(page.locator("#incident-location")).to_have_value("Demo Library block")
     page.get_by_role("button", name="Services", exact=True).click()
     page.locator("#haven-clear").click()
-    ask("Where is my tracking reference?")
+    code = "Example_1234567890A"
+    lookups = []
+    def record_lookup(request):
+        if request.url.endswith("/api/haven"):
+            lookups.append(request.post_data)
+    page.on("request", record_lookup)
+    ask("Can you check " + code + "?")
+    expect(page.locator("#haven-status")).to_contain_text("private reference")
+    expect(log).not_to_contain_text(code)
+    expect(page.locator("#ask")).to_have_value("")
+    ask("How do I check what happened to my report?")
+    expect(log.locator("a")).to_have_attribute("href", "/guide#tracking")
+    assert len(lookups) == 1 and code not in lookups[0]
+    page.remove_listener("request", record_lookup)
     choose("Open private tracking")
     expect(page.locator("#reference")).to_be_focused()
     page.get_by_role("button", name="Services", exact=True).click()

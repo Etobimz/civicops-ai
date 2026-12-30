@@ -26,8 +26,19 @@ ARTICLES = (
 def matching_articles(question):
     # Exact normalized topic phrases, not a generative answer or a confidence score.
     normalized = " " + " ".join(re.findall(r"[a-z0-9]+", question.lower())) + " "
+    extra = set()
+    # Match an action and an object together. "What happened" by itself
+    # is not enough to infer an existing private request.
+    if re.search(r" (?:what happened to|updates? (?:on|about)|status of|check on|follow up on) "
+                 r"(?:my|our|the) (?:[a-z]+ ){0,3}(?:case|request|report|complaint) ", normalized):
+        extra.add("tracking")
+    if (re.search(r" (?:what day|which day|when) ", normalized)
+            and re.search(r" (?:bins?|trash|garbage|compost|recycling) ", normalized)
+            and re.search(r" (?:pick up|picked up|pickup|collected|collection|take|out) ", normalized)):
+        extra.add("waste")
     return [article for article in ARTICLES
-               if any(" " + phrase + " " in normalized for phrase in article[2])]
+            if article[0] in extra or any(" " + phrase + " " in normalized for phrase in article[2])]
+
 
 def find_excerpt(question):
     matches = matching_articles(question)
