@@ -9,6 +9,10 @@ A fictional Canadian municipality's public-service portal and private website op
 
 ## Unreleased
 
+### Independent public monitoring (December 31, 2026)
+
+The separate monitor uses a dedicated SQLite file containing only public HTTP checks and local admin alert events, not the application database. To enable the hourly GitHub Actions workflow after the verified public deployment, set the repository Actions variable CIVIC_MONITOR_ORIGIN to its exact public HTTPS origin. No credentials, email or webhook are needed. State is carried between scheduled runs using the Actions cache; eviction or a changed origin may break continuity, so it is not durable alert delivery. A failing check marks the workflow failed and still attempts to save state. A free host may cold-start, so the command makes a bounded warm-up check first. The independent results appear in Actions logs; they do not update the hosted admin dashboard. Test locally with the isolated HTTP fixture via unittest; the scheduled production target remains disabled until configured.
+
 ### Reversible department draft (December 31, 2026)
 
 Changing departments in the request form keeps the previous type and location in tab memory and announces that they will not be submitted to the new department. Switching back restores them. Description stays editable; verify it still describes the chosen department. A successful submission clears all saved department details. Reload discards them; no browser storage is used. The browser regression covers Waste and Parks, then the existing interrupted submission and staff tracking flow.
