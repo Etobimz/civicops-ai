@@ -9,6 +9,10 @@ A fictional Canadian municipality's public-service portal and private website op
 
 ## Unreleased
 
+### Reversible department draft (December 31, 2026)
+
+Changing departments in the request form keeps the previous type and location in tab memory and announces that they will not be submitted to the new department. Switching back restores them. Description stays editable; verify it still describes the chosen department. A successful submission clears all saved department details. Reload discards them; no browser storage is used. The browser regression covers Waste and Parks, then the existing interrupted submission and staff tracking flow.
+
 ### Floating Haven chat (December 30, 2026)
 
 Open the round chat bubble at the lower right from any portal view. Close it with ×, Escape or a click outside. Reopening in the same tab restores the conversation and unsent message while you move between portal views. **Clear chat** starts over. Reloading the page discards chat. The standalone guide links to the portal with Haven open at `/#service-assistant`. The guide and other tabs do not share chat history.
@@ -47,7 +51,7 @@ Open http://127.0.0.1:8000, then Administration to log in. Use fictional informa
 For each change, start with a resident’s own words and compare direct and assisted routes. Verify that a resident can correct a mistake, recover after a failure and recognize the outcome. Follow the same report into the staff queue and back to private tracking when applicable. Record the failure found and the regression test.
 
 Next resident checks, in order:
-- Protect an entered location when a resident changes the department inside the form. Explain incompatible fields and make the change reversible. Service cards and Haven already protect drafts at handoff.
+- Verify the new reversible department draft on a physical phone and with a screen reader. Service cards and Haven already protect drafts at handoff.
 - Try ambiguous wording, spelling mistakes and interruptions during a follow-up across all six departments. Check whether residents can ask a side question, resume and correct details without starting over. Measure incorrect suggestions separately from questions with no match.
 - On a shared device, verify that a resident can clear sensitive information after tracking and that the next person cannot recover it through navigation. Test with keyboard and screen reader as well as mobile layouts.
 
