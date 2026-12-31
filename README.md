@@ -9,6 +9,10 @@ A fictional Canadian municipality's public-service portal and private website op
 
 ## Unreleased
 
+### Haven guide interruptions (December 31, 2026)
+
+While choosing a request type, material, location or reviewing a draft, choose Ask a guide question to pause it. A guide question uses the published source lookup without replacing the report. Return to my request restores the prior prompt, choices and unsent text. Questions ending in a question mark at the location step are also treated as guide questions. A failed lookup keeps the question for retry. Clear chat or reload still discards the conversation. This is guided help, not open-ended AI; explicit tracking leaves the chat as before. Chromium covers a missed recycling report, material correction, interrupted collection-guide lookup and resume.
+
 ### Independent public monitoring (December 31, 2026)
 
 The separate monitor uses a dedicated SQLite file containing only public HTTP checks and local admin alert events, not the application database. To enable the hourly GitHub Actions workflow after the verified public deployment, set the repository Actions variable CIVIC_MONITOR_ORIGIN to its exact public HTTPS origin. No credentials, email or webhook are needed. State is carried between scheduled runs using the Actions cache; eviction or a changed origin may break continuity, so it is not durable alert delivery. A failing check marks the workflow failed and still attempts to save state. A free host may cold-start, so the command makes a bounded warm-up check first. The independent results appear in Actions logs; they do not update the hosted admin dashboard. Test locally with the isolated HTTP fixture via unittest; the scheduled production target remains disabled until configured.

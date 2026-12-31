@@ -44,6 +44,9 @@
     let turn = 0;
     let draft;
     let stage;
+    let sideQuestion = null;
+    let currentOptions = [];
+    const draftStages = new Set(['type', 'material', 'location', 'shorten', 'review']);
 
     function say(text, speaker = 'Haven', source = null) {
         const message = node('div', undefined, speaker === 'You' ? 'turn resident' : 'turn');
@@ -60,8 +63,12 @@
     }
 
     function choices(options) {
+        currentOptions = options;
+        const available = draft?.category && draftStages.has(stage)
+            ? [...options, ['Ask a guide question', () => pauseForQuestion(options)]]
+            : options;
         actions.replaceChildren();
-        for (const [label, choose] of options) {
+        for (const [label, choose] of available) {
             const button = node('button', label, 'secondary');
             button.type = 'button';
             button.onclick = () => {
@@ -86,7 +93,49 @@
         status.textContent = '';
     }
 
+    function pauseForQuestion(options = currentOptions) {
+        if (sideQuestion) return;
+        sideQuestion = {stage, hint: input.placeholder, max: input.maxLength,
+            text: input.value, options};
+        input.value = '';
+        prompt('side', 'Ask a city guide question…');
+        say('Your request is paused. Ask about published city guidance, then return to your request.');
+        choices([['Return to my request', resumeRequest]]);
+    }
+
+    function resumeRequest() {
+        if (!sideQuestion) return;
+        ++turn; // Ignore a guide response arriving after resuming.
+        const saved = sideQuestion;
+        sideQuestion = null;
+        prompt(saved.stage, saved.hint, saved.max);
+        input.value = saved.text;
+        say('Back to your request. Your earlier answers are still here.');
+        choices(saved.options);
+    }
+
+    async function askSide(text) {
+        if (!sideQuestion) pauseForQuestion();
+        const current = ++turn;
+        input.disabled = send.disabled = true;
+        status.textContent = 'Checking published city guidance…';
+        try {
+            const answer = await api('/haven', 'POST', {text});
+            if (current !== turn) return;
+            if (answer.guide?.found) say(answer.guide.message, 'Haven', answer.guide.source);
+            else say('I couldn’t narrow that down to a published guide answer. Your request is still here.');
+            prompt('side', 'Ask another guide question…');
+        } catch {
+            if (current !== turn) return;
+            prompt('side', 'Retry your guide question…');
+            input.value = text;
+            say('I couldn’t look that up. Retry the question or return to your request.');
+        }
+        if (current === turn && panel.open) input.focus();
+    }
+
     function reset() {
+        sideQuestion = null;
         ++turn; // Ignore a response that arrives after Clear chat.
         log.replaceChildren();
         input.value = '';
@@ -176,7 +225,7 @@
     }
 
     function review() {
-        prompt('question');
+        prompt('review', 'Review your request or ask a guide question…');
         const lines = [name(draft.category), draft.issue?.label, draft.material, draft.location].filter(Boolean);
         say(lines.join(' · ') + '\nNothing has been sent. You can edit the details on the request form.');
         choices([['Review request', openForm], ['Change department', () => departments()], ['Start over', reset]]);
@@ -283,20 +332,23 @@
         const match = [...actions.children].find(button => button.textContent.toLowerCase() === lower);
         if (match) return match.click();
         say(text, 'You');
-        if (/\b(emergency|immediate danger|life[- ]threatening|immediate threat)\b/i.test(text)) return ask(text);
+        if (/\b(emergency|immediate danger|life[- ]threatening|immediate threat)\b/i.test(text)) {
+            if (draft?.category && (draftStages.has(stage) || sideQuestion)) return askSide(text);
+            return ask(text);
+        }
         if (/^(?:how (?:do|can) i )?track (?:my |a |an )?(?:request|report|case|complaint)\b/i.test(text)) return track();
+        if (stage === 'side') return askSide(text);
         if (stage === 'location') {
-            if (/\?$/.test(text)) {
-                say(draft.issue.location_prompt + ' A fictional landmark is enough.');
-                return;
-            }
+            if (/\?$/.test(text)) return askSide(text);
             draft.location = text;
             review();
         } else if (stage === 'shorten') {
             draft.text = text;
             review();
-        } else if (stage === 'material' && /\b(recycling|garbage|compost)\b/i.test(text)) {
+        } else if (stage === 'material' && /^(recycling|garbage|compost)[.!]?$/i.test(text)) {
             material(text.match(/\b(recycling|garbage|compost)\b/i)[0]);
+        } else if (draft?.category && draftStages.has(stage)) {
+            askSide(text);
         } else {
             ask(text);
         }
