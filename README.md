@@ -9,6 +9,14 @@ A fictional Canadian municipality's public-service portal and private website op
 
 ## Unreleased
 
+### Independent public monitoring (December 31, 2026)
+
+The separate monitor uses a dedicated SQLite file containing only public HTTP checks and local admin alert events, not the application database. To enable the hourly GitHub Actions workflow after the verified public deployment, set the repository Actions variable CIVIC_MONITOR_ORIGIN to its exact public HTTPS origin. No credentials, email or webhook are needed. State is carried between scheduled runs using the Actions cache; eviction or a changed origin may break continuity, so it is not durable alert delivery. A failing check marks the workflow failed and still attempts to save state. A free host may cold-start, so the command makes a bounded warm-up check first. The independent results appear in Actions logs; they do not update the hosted admin dashboard. Test locally with the isolated HTTP fixture via unittest; the scheduled production target remains disabled until configured.
+
+### Reversible department draft (December 31, 2026)
+
+Changing departments in the request form keeps the previous type and location in tab memory and announces that they will not be submitted to the new department. Switching back restores them. Description stays editable; verify it still describes the chosen department. A successful submission clears all saved department details. Reload discards them; no browser storage is used. The browser regression covers Waste and Parks, then the existing interrupted submission and staff tracking flow.
+
 ### Floating Haven chat (December 30, 2026)
 
 Open the round chat bubble at the lower right from any portal view. Close it with ×, Escape or a click outside. Reopening in the same tab restores the conversation and unsent message while you move between portal views. **Clear chat** starts over. Reloading the page discards chat. The standalone guide links to the portal with Haven open at `/#service-assistant`. The guide and other tabs do not share chat history.
@@ -47,7 +55,7 @@ Open http://127.0.0.1:8000, then Administration to log in. Use fictional informa
 For each change, start with a resident’s own words and compare direct and assisted routes. Verify that a resident can correct a mistake, recover after a failure and recognize the outcome. Follow the same report into the staff queue and back to private tracking when applicable. Record the failure found and the regression test.
 
 Next resident checks, in order:
-- Protect an entered location when a resident changes the department inside the form. Explain incompatible fields and make the change reversible. Service cards and Haven already protect drafts at handoff.
+- Verify the new reversible department draft on a physical phone and with a screen reader. Service cards and Haven already protect drafts at handoff.
 - Try ambiguous wording, spelling mistakes and interruptions during a follow-up across all six departments. Check whether residents can ask a side question, resume and correct details without starting over. Measure incorrect suggestions separately from questions with no match.
 - On a shared device, verify that a resident can clear sensitive information after tracking and that the next person cannot recover it through navigation. Test with keyboard and screen reader as well as mobile layouts.
 

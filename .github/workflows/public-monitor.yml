@@ -1,0 +1,37 @@
+name: Independent public monitoring
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: civicops-public-monitor
+  cancel-in-progress: false
+jobs:
+  monitor:
+    if: ${{ vars.CIVIC_MONITOR_ORIGIN != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      CIVIC_MONITOR_ORIGIN: ${{ vars.CIVIC_MONITOR_ORIGIN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - uses: actions/cache/restore@v4
+        id: state
+        with:
+          path: .monitor-state.sqlite
+          key: civic-monitor-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: civic-monitor-v1-
+      - name: Inspect public resources
+        run: python external_monitor.py --origin "$CIVIC_MONITOR_ORIGIN" --state .monitor-state.sqlite
+      - name: Preserve public-only incident state
+        if: ${{ always() && hashFiles('.monitor-state.sqlite') != '' }}
+        uses: actions/cache/save@v4
+        with:
+          path: .monitor-state.sqlite
+          key: civic-monitor-v1-${{ github.run_id }}-${{ github.run_attempt }}

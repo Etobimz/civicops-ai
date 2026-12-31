@@ -86,8 +86,10 @@ async function init() {
 // Keep the same random key when a submission response is lost. An edited
 // report or a successful submission starts a different attempt.
 let pendingSubmission = null;
+// Retain only the inactive department's draft details in this tab, never storage.
+const departmentDrafts = new Map();
 function requestInProgress() {
-    return Boolean(submitting || pendingSubmission || $('#description').value
+    return Boolean(submitting || pendingSubmission || departmentDrafts.size || $('#description').value
         || $('#incident-location').value || $('#issue-type').value);
 }
 let submitting = false;
@@ -128,10 +130,23 @@ function syncIssueFields() {
     const service = services.find(s => s.id === category);
     const select = $('#issue-type');
     if (select.dataset.department !== category) {
+        const previous = select.dataset.department;
+        const location = $('#incident-location');
+        if (previous && (select.value || location.value)) {
+            departmentDrafts.set(previous, {issue: select.value, location: location.value});
+        }
+        const saved = departmentDrafts.get(category);
+        departmentDrafts.delete(category);
         select.dataset.department = category;
         select.replaceChildren(new Option('Other or unsure', ''));
         for (const issue of service?.issues || []) select.add(new Option(issue.label, issue.id));
-        $('#incident-location').value = '';
+        select.value = saved?.issue || '';
+        location.value = saved?.location || '';
+        $('#department-draft-status').textContent = saved
+            ? 'Restored your earlier request type and location for this department.'
+            : departmentDrafts.size
+                ? 'Earlier department details are kept in this tab. Switch back to restore them. They will not be sent to this department.'
+                : '';
         clearRequestErrors();
     }
     const prompt = selectedIssue()?.location_prompt;
@@ -194,6 +209,8 @@ $('#request-form').onsubmit = async e => {
             $('#description').value = '';
             $('#issue-type').value = '';
             $('#incident-location').value = '';
+            departmentDrafts.clear();
+            $('#department-draft-status').textContent = '';
         }
         $('#reference').value = result.id;
     } catch (error) {

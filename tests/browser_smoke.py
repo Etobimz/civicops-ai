@@ -165,6 +165,22 @@ def exercise(browser, url):
     expect(page.locator("#incident-location")).to_have_attribute("aria-invalid", "true")
     page.locator("#incident-location").fill("Demo Library block")
 
+    # A direct resident can change departments without losing earlier details.
+    page.locator("#category").select_option("parks")
+    expect(page.locator("#issue-type")).to_have_value("")
+    expect(page.locator("#incident-location")).to_have_value("")
+    expect(page.locator("#department-draft-status")).to_contain_text("will not be sent")
+    page.locator("#issue-type").select_option(label="Damaged playground")
+    page.locator("#incident-location").fill("Fictional Park")
+    page.locator("#category").select_option("waste")
+    expect(page.locator("#issue-type")).to_have_value("missed_pickup")
+    expect(page.locator("#incident-location")).to_have_value("Demo Library block")
+    expect(page.locator("#department-draft-status")).to_contain_text("Restored")
+    page.locator("#category").select_option("parks")
+    expect(page.locator("#incident-location")).to_have_value("Fictional Park")
+    page.locator("#category").select_option("waste")
+    expect(page.locator("#description")).to_have_value("Fictional missed recycling at Demo Library")
+
     # The first attempt never reaches the server; the second saves but its
     # response is lost; the unchanged third attempt must recover that receipt.
     attempts, keys, saved = [], [], []
@@ -194,6 +210,11 @@ def exercise(browser, url):
     expect(page.locator("#reference")).to_have_value(saved[0])
     assert len(attempts) == 3 and attempts[0] == attempts[1] == attempts[2]
     assert keys[0] and len(set(keys)) == 1
+    assert attempts[0]["incident_location"] == "Demo Library block"
+    expect(page.locator("#department-draft-status")).to_be_empty()
+    page.locator("#category").select_option("parks")
+    expect(page.locator("#incident-location")).to_have_value("")
+    page.locator("#category").select_option("waste")
     page.get_by_role("button", name="Track this request").click()
     page.get_by_role("button", name="Find request").click()
     expect(page.locator("#track-result")).to_contain_text("Submitted")
