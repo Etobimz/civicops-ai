@@ -9,6 +9,13 @@ A fictional Canadian municipality's public-service portal and private website op
 
 ## Unreleased
 
+### Tracking interruptions and cross-page anchor checks (January 1, 2027)
+
+Opening the private tracker from an active Haven report now keeps the unfinished report in tab memory. Reopen Haven to continue; Clear chat or reload still discards it. Private tracking references remain in the separate tracker. The browser regression interrupts a corrected waste report, clears a fictional reference, resumes the unsent location, then checks guide failure recovery and handoff.
+
+The operator and independent probes now check fragments between the two fixed public HTML pages using the HTML already fetched. A missing destination anchor marks the referring page as broken; an unavailable destination cannot verify its anchor. No extra requests or raw fragment storage. The HTTP regression covers repeated failure, one recovery, and no duplicate alerts. External links and JavaScript-generated links remain out of scope.
+
+
 ### Haven guide interruptions (December 31, 2026)
 
 While choosing a request type, material, location or reviewing a draft, choose Ask a guide question to pause it. A guide question uses the published source lookup without replacing the report. Return to my request restores the prior prompt, choices and unsent text. Questions ending in a question mark at the location step are also treated as guide questions. A failed lookup keeps the question for retry. Clear chat or reload still discards the conversation. This is guided help, not open-ended AI; explicit tracking leaves the chat as before. Chromium covers a missed recycling report, material correction, interrupted collection-guide lookup and resume.
@@ -63,7 +70,7 @@ Next resident checks, in order:
 - Try ambiguous wording, spelling mistakes and interruptions during a follow-up across all six departments. Check whether residents can ask a side question, resume and correct details without starting over. Measure incorrect suggestions separately from questions with no match.
 - On a shared device, verify that a resident can clear sensitive information after tracking and that the next person cannot recover it through navigation. Test with keyboard and screen reader as well as mobile layouts.
 
-1. **Website monitoring.** The notice editor now supports preview, publish, expiry and rollback for one homepage announcement. Fixed public entry-point and asset HTTP scans now record failures and repairs. The scanner now also verifies the service guide, same-page anchors and a bounded set of linked public static assets. Next: scheduled independent uptime checks and cross-page/external link coverage. Keep deployment preparation moving alongside this work.
+1. **Website monitoring.** The notice editor now supports preview, publish, expiry and rollback for one homepage announcement. Fixed public entry-point and asset HTTP scans now record failures and repairs. The scanner now also verifies the service guide, same-page anchors and a bounded set of linked public static assets. Independent scheduled checks are implemented but require a public HTTPS origin. Cross-page fragments between the two fixed pages are checked; next: public activation, cold-start behavior, and external link coverage. Keep deployment preparation moving alongside this work.
 2. **Accessible recovery.** Test a missed collection, damaged playground and permit question on real phones, with a keyboard and with a screen reader. Check disconnection before and after saving. Keep entered data and return one reference for each unchanged retry. Evaluate privacy-safe recovery after a reload separately.
 3. **Service handoffs.** Verify that the receiving team can find transferred cases promptly even on a busy queue. Consider overdue work, reopening and useful resident updates without exposing internal history.
 4. **Allow an optional photo.** Let residents preview, remove or skip a photo. Before enabling uploads, validate image content and size on the server, remove location metadata, limit access to authorized staff and test deletion and retention. A rejected image must leave the other fields intact. Retrying must never duplicate the report or image. Use synthetic images in the demo.
@@ -123,7 +130,7 @@ Try a fictional blocked drain reported to Waste. Move it to Water, claim it ther
 Verified with the API suite and headless Chrome. A 375-pixel viewport covered all six forms, keyboard error focus and a lost response after saving. Desktop checks covered workload counts, transfer, history, staff claim and tracking. Physical-device and screen-reader verification remain open.
 
 ## Before public deployment
-Add administrator-managed individual accounts, broader rate limits, HTTPS, retention controls and persistent database storage. Browser administration writes now check exact origin and Fetch Metadata; keep strict cookies and configure the public origin for HTTPS proxies. Test the full mobile browser flow and reload recovery. Test backup, restore and accessibility. Health metrics cover observed API calls. Point-in-time HTTP scans and a single-slot notice CMS exist; continuous external uptime, broader link crawling, document Q&A and public deployment remain planned.
+Add administrator-managed individual accounts, broader rate limits, HTTPS, retention controls and persistent database storage. Browser administration writes now check exact origin and Fetch Metadata; keep strict cookies and configure the public origin for HTTPS proxies. Test the full mobile browser flow and reload recovery. Test backup, restore and accessibility. Health metrics cover observed API calls. Point-in-time scans, single-slot notice CMS, cited extractive guide lookup and independent scheduled monitoring code exist. Public deployment and live activation of the monitor remain pending; broader crawling and real assistive-technology checks remain follow-ups.
 
 
 ## Website notices and browser write protection (December 27, 2026)
@@ -164,7 +171,7 @@ Residents can browse /guide or request a published excerpt on the Services page.
 
 ## Bounded public link and anchor inspection (December 29, 2026)
 
-The operator scan now includes /guide and inspects the two shipped public HTML pages for broken same-page anchors and linked public CSS, JavaScript, image and font resources (up to 24 additional static paths). Known public paths are checked; unexpected local paths or query-bearing links mark the page as unexpected_link without requesting or recording the suspect target. External links are not followed; cross-page fragments, JavaScript-created links and full accessibility auditing are out of scope. Scan twice after fixing a missing linked asset to see its repair flag. Regression tests exercise a real HTTP 404, broken anchor, repair and an unsafe tracking link that must not be fetched. The live-app browser and Docker probes cover seven fixed endpoints. Follow-up: independent scheduled public probes after an HTTPS host is available.
+The operator scan now includes /guide and inspects the two shipped public HTML pages for broken same-page anchors and linked public CSS, JavaScript, image and font resources (up to 24 additional static paths). Known public paths are checked; unexpected local paths or query-bearing links mark the page as unexpected_link without requesting or recording the suspect target. External links are not followed; cross-page fragments are now checked between the two fixed public pages; JavaScript-created links and full accessibility auditing remain out of scope. Scan twice after fixing a missing linked asset to see its repair flag. Regression tests exercise a real HTTP 404, broken anchor, repair and an unsafe tracking link that must not be fetched. The live-app browser and Docker probes cover seven fixed endpoints. Follow-up: independent scheduled public probes after an HTTPS host is available.
 
 ## Service directory images (December 29, 2026)
 
