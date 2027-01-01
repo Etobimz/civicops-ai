@@ -6,7 +6,7 @@ import sqlite3
 import time
 import re
 from html.parser import HTMLParser
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 import httpx
 
@@ -45,7 +45,7 @@ class PublicLinks(HTMLParser):
             self.links.append(values[attr])
 
 
-def inspect_links(body, origin, page, discovered):
+def inspect_links(body, origin, page, discovered, page_ids=None, cross_links=None):
     """Inspect shipped HTML only. Never follow external, query or private URLs."""
     parser = PublicLinks()
     try:
@@ -53,6 +53,8 @@ def inspect_links(body, origin, page, discovered):
         parser.close()
     except (UnicodeError, ValueError):
         return "unexpected_content"
+    if page_ids is not None:
+        page_ids[page] = parser.ids
     issue = None
     for href in parser.links:
         try:
@@ -67,8 +69,12 @@ def inspect_links(body, origin, page, discovered):
             issue = issue or "unexpected_link"
             continue
         path = absolute.path or "/"
-        if path == page and absolute.fragment and absolute.fragment not in parser.ids:
+        fragment = unquote(absolute.fragment)
+        if path == page and fragment and fragment not in parser.ids:
             issue = issue or "broken_anchor"
+        elif path != page and fragment and path in ("/", "/guide") and cross_links is not None:
+            # Keep fragment names in memory only, and never fetch arbitrary paths.
+            cross_links.append((page, path, fragment))
         if path in TARGETS:
             continue
         if not PUBLIC_ASSET.fullmatch(path):
@@ -156,7 +162,7 @@ def recent_incidents(con):
 
 
 
-def check(client, origin, path, media, discovered=None):
+def check(client, origin, path, media, discovered=None, page_ids=None, cross_links=None):
     started = time.monotonic()
     status = None
     outcome = "unreachable"
@@ -189,7 +195,7 @@ def check(client, origin, path, media, discovered=None):
                 elif path in ("/", "/guide") and b"CivicOps AI" not in chunks:
                     outcome = "unexpected_content"
                 elif path in ("/", "/guide") and discovered is not None:
-                    outcome = inspect_links(chunks, origin, path, discovered)
+                    outcome = inspect_links(chunks, origin, path, discovered, page_ids, cross_links)
                 else:
                     outcome = "ok"
     except httpx.HTTPError:
@@ -203,7 +209,19 @@ def scan(origin, database):
     uri = Path(database).resolve().as_uri() + "?mode=rw"
     with httpx.Client(timeout=5, follow_redirects=False, trust_env=False) as client:
         discovered = {}
-        results = [check(client, origin, path, media, discovered) for path, media in TARGETS.items()]
+        page_ids, cross_links = {}, []
+        results = [check(client, origin, path, media, discovered, page_ids, cross_links)
+                   for path, media in TARGETS.items()]
+        # Both fixed public pages were fetched once. Validate their cross-page
+        # fragments without following links or storing raw fragment text.
+        issues = {}
+        for source, target, fragment in cross_links:
+            if target not in page_ids:
+                issues.setdefault(source, "anchor_unverified")
+            elif fragment not in page_ids[target]:
+                issues[source] = "broken_anchor"
+        results = [(path, status, elapsed, issues.get(path, outcome) if outcome == "ok" else outcome)
+                   for path, status, elapsed, outcome in results]
         results.extend(check(client, origin, path, media) for path, media in discovered.items())
     con = sqlite3.connect(uri, uri=True, timeout=5)
     try:
