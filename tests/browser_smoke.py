@@ -90,6 +90,16 @@ def verify_haven(page, resident, url):
     # Pause an assisted report mid-location, recover a failed guide lookup,
     # then resume without losing the unsent location or corrected material.
     page.locator("#ask").fill("Demo Library block")
+    # Checking an older case must not clear the current Haven draft.
+    page.locator("#haven-track").click()
+    expect(page.locator("#reference")).to_be_focused()
+    page.locator("#reference").fill("Example_1234567890A")
+    page.locator("#clear-reference").click()
+    expect(page.locator("#reference")).to_have_value("")
+    bubble.click()
+    expect(page.locator("#ask")).to_have_value("Demo Library block")
+    expect(log).not_to_contain_text("Example_1234567890A")
+    expect(log).to_contain_text("Your unfinished request is still here")
     choose("Ask a guide question")
     expect(log).to_contain_text("Your request is paused")
     page.route("**/api/haven", lambda route: route.abort())

@@ -21,6 +21,8 @@ class ProbeHandler(BaseHTTPRequestHandler):
     broken_asset = False
     photo_link = False
     broken_photo = False
+    cross_link = False
+    broken_cross_anchor = False
     seen = []
 
     def log_message(self, *args):
@@ -35,12 +37,16 @@ class ProbeHandler(BaseHTTPRequestHandler):
             homepage += '<a href="https://external.invalid/not-checked">External</a>'
         if self.photo_link:
             homepage += '<img src="/static/services/parks.webp" alt="">'
+        if self.cross_link:
+            homepage += '<a href="/guide#fictional-topic">Read guidance</a>'
         if self.unsafe_link:
             homepage += '<a href="/api/requests/fictional-private-reference">Unsafe</a>'
         homepage += '</html>'
         payloads = {
             "/": ("text/html", homepage.encode()),
-            "/guide": ("text/html", b"<html>CivicOps AI guide</html>"),
+            "/guide": ("text/html", ('<html>CivicOps AI guide<section id="' +
+                      ('different' if self.broken_cross_anchor else 'fictional-topic') +
+                      '"></section></html>').encode()),
             "/static/guide.css": ("text/css", b"body{}"),
             "/static/services/parks.webp": ("image/webp", b"fictional HTTP fixture"),
             "/static/style.css": ("text/css", b"body{}"),
@@ -133,6 +139,39 @@ class OperationsTests(unittest.TestCase):
                     self.assertTrue(next(r for r in recent_checks(con)["results"] if r["path"] == "/")["repaired"])
             finally:
                 ProbeHandler.extra_links = ProbeHandler.broken_anchor = ProbeHandler.broken_asset = ProbeHandler.unsafe_link = False
+                server.shutdown()
+                server.server_close()
+                thread.join()
+
+    def test_cross_page_anchor_failure_and_repair(self):
+        with tempfile.TemporaryDirectory() as folder:
+            database = str(Path(folder) / "cross-links.db")
+            with sqlite3.connect(database):
+                pass
+            server = ThreadingHTTPServer(("127.0.0.1", 0), ProbeHandler)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            origin = f"http://127.0.0.1:{server.server_port}"
+            try:
+                ProbeHandler.broken = False
+                ProbeHandler.cross_link = ProbeHandler.broken_cross_anchor = True
+                ProbeHandler.seen = []
+                for _ in range(2):
+                    rows = {r[0]: r[3] for r in scan(origin, database)}
+                    self.assertEqual(rows["/"], "broken_anchor")
+                    self.assertEqual(rows["/guide"], "ok")
+                ProbeHandler.broken_cross_anchor = False
+                self.assertTrue(all(r[3] == "ok" for r in scan(origin, database)))
+                self.assertEqual(ProbeHandler.seen.count("/guide"), 3)
+                with sqlite3.connect(database) as con:
+                    con.row_factory = sqlite3.Row
+                    self.assertTrue(next(r for r in recent_checks(con)["results"] if r["path"] == "/")["repaired"])
+                    self.assertEqual(con.execute("SELECT kind FROM site_incident_alerts ORDER BY kind").fetchall()[0][0], "failure")
+                    self.assertEqual([r[0] for r in con.execute("SELECT kind FROM site_incident_alerts ORDER BY kind")],
+                                     ["failure", "recovery"])
+                    self.assertNotIn("fictional-topic", str(list(con.iterdump())))
+            finally:
+                ProbeHandler.cross_link = ProbeHandler.broken_cross_anchor = False
                 server.shutdown()
                 server.server_close()
                 thread.join()

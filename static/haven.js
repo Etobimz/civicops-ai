@@ -150,7 +150,13 @@
     }
 
     function track() {
-        reset();
+        // Tracking is a separate task, not consent to discard an unfinished report.
+        // Keep only tab-memory draft state; the private reference stays in the tracker.
+        if (draft?.category && (draftStages.has(stage) || sideQuestion)) {
+            say('Your unfinished request is still here. Reopen Haven to continue it.');
+        } else {
+            reset();
+        }
         panel.close();
         show('track');
         $('#reference').focus();
